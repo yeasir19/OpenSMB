@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Restores built-in Windows File and Printer Sharing (LanmanServer + srv2) on Port 445.
+    Restores built-in Windows File and Printer Sharing (LanmanServer + srv2 + srvnet) on Port 445.
 #>
 
 Write-Host "=== OpenSMB: Restoring Default Windows Sharing ===" -ForegroundColor Cyan
@@ -12,7 +12,8 @@ if ($openSmb -and $openSmb.Status -ne "Stopped") {
     Stop-Service -Name "OpenSMBService" -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "[2/3] Re-enabling srv2 and LanmanServer..."
+Write-Host "[2/3] Re-enabling srvnet, srv2, and LanmanServer..."
+& sc.exe config srvnet start= demand | Out-Null
 & sc.exe config srv2 start= demand | Out-Null
 Set-Service -Name "LanmanServer" -StartupType Automatic
 Start-Service -Name "LanmanServer" -ErrorAction SilentlyContinue

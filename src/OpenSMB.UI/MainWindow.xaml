@@ -7,6 +7,57 @@
         Background="{StaticResource BgDark}"
         Foreground="{StaticResource TextPrimary}">
 
+    <Window.Resources>
+        <!-- Crisp Dark DataGrid Column Header -->
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="Foreground" Value="#E2E8F0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+        </Style>
+
+        <Style TargetType="DataGridCell">
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="#1D4ED8"/>
+                    <Setter Property="Foreground" Value="White"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="DataGridRow">
+            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="#1D4ED8"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="#0F172A"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Setter Property="CaretBrush" Value="#38BDF8"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+
+        <Style TargetType="PasswordBox">
+            <Setter Property="Background" Value="#0F172A"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Setter Property="CaretBrush" Value="#38BDF8"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+    </Window.Resources>
+
     <Grid Margin="18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -71,7 +122,7 @@
             <Border Background="{StaticResource SurfaceDark}" CornerRadius="8" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                 <StackPanel>
                     <TextBlock Text="PORT 445 / LANMANSERVER" FontSize="11" Foreground="{StaticResource TextMuted}"/>
-                    <TextBlock x:Name="KpiPort445" Text="Checking..." FontSize="14" FontWeight="SemiBold" Foreground="#FBBF24" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="KpiPort445" Text="Checking..." FontSize="13" FontWeight="SemiBold" Foreground="#FBBF24" Margin="0,8,0,0" TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
         </UniformGrid>
@@ -81,16 +132,16 @@
             <!-- Tab 1: Live Sessions -->
             <TabItem Header="Live Sessions" Padding="14,6">
                 <Grid Margin="10">
-                    <DataGrid x:Name="SessionsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                    <DataGrid x:Name="SessionsGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                               Background="{StaticResource BgDark}" Foreground="{StaticResource TextPrimary}"
                               RowBackground="{StaticResource SurfaceDark}" AlternatingRowBackground="#162032"
                               BorderThickness="0" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource BorderDark}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Client IP / Port" Binding="{Binding ClientEndPoint}" Width="180"/>
-                            <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="140"/>
-                            <DataGridTextColumn Header="SMB Dialect" Binding="{Binding Dialect}" Width="110"/>
-                            <DataGridTextColumn Header="Connected (UTC)" Binding="{Binding CreationTimeUtc, StringFormat={}{0:HH:mm:ss}}" Width="130"/>
-                            <DataGridTextColumn Header="Open Files" Binding="{Binding OpenFileCount}" Width="90"/>
+                            <DataGridTextColumn Header="Client IP / Port" Binding="{Binding ClientEndPoint}" Width="190"/>
+                            <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="150"/>
+                            <DataGridTextColumn Header="SMB Dialect" Binding="{Binding Dialect}" Width="120"/>
+                            <DataGridTextColumn Header="Connected (UTC)" Binding="{Binding CreationTimeUtc, StringFormat={}{0:HH:mm:ss}}" Width="140"/>
+                            <DataGridTextColumn Header="Open Files" Binding="{Binding OpenFileCount}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
@@ -116,15 +167,15 @@
                                 Foreground="White" Padding="14,6" BorderThickness="0" Cursor="Hand"/>
                     </StackPanel>
 
-                    <DataGrid x:Name="SharesGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                    <DataGrid x:Name="SharesGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                               Background="{StaticResource BgDark}" Foreground="{StaticResource TextPrimary}"
                               RowBackground="{StaticResource SurfaceDark}" AlternatingRowBackground="#162032"
-                              BorderThickness="0">
+                              BorderThickness="0" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource BorderDark}">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Share Name" Binding="{Binding Name}" Width="160"/>
                             <DataGridTextColumn Header="Local Path" Binding="{Binding LocalPath}" Width="*"/>
                             <DataGridTextColumn Header="Access" Binding="{Binding SummaryAccess}" Width="210"/>
-                            <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding IsEnabled}" Width="75"/>
+                            <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding IsEnabled}" Width="80"/>
                         </DataGrid.Columns>
                     </DataGrid>
 
@@ -153,12 +204,12 @@
                                 Foreground="White" Padding="14,6" BorderThickness="0" Cursor="Hand"/>
                     </StackPanel>
 
-                    <DataGrid x:Name="UsersGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                    <DataGrid x:Name="UsersGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                               Background="{StaticResource BgDark}" Foreground="{StaticResource TextPrimary}"
                               RowBackground="{StaticResource SurfaceDark}" AlternatingRowBackground="#162032"
-                              BorderThickness="0">
+                              BorderThickness="0" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource BorderDark}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="220"/>
+                            <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="240"/>
                             <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding IsEnabled}" Width="90"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -175,6 +226,6 @@
 
         <!-- Footer Status Bar -->
         <TextBlock x:Name="FooterLogText" Grid.Row="3" Margin="4,10,4,0" FontSize="12"
-                   Foreground="{StaticResource TextMuted}" Text="Ready. Connect to OpenSMB.Service to manage shares."/>
+                   Foreground="{StaticResource TextMuted}" Text="Ready. Connected to OpenSMB.Service."/>
     </Grid>
 </Window>

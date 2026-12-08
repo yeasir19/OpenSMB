@@ -6,7 +6,6 @@
 
 Write-Host "=== OpenSMB: Preparing TCP Port 445 ===" -ForegroundColor Cyan
 
-# 1. Stop and disable LanmanServer & srv2 (outbound LanmanWorkstation stays enabled)
 $svc = Get-Service -Name "LanmanServer" -ErrorAction SilentlyContinue
 if ($svc) {
     if ($svc.Status -ne "Stopped") {
@@ -19,9 +18,10 @@ if ($svc) {
 
 & sc.exe config srv2 start= disabled | Out-Null
 & sc.exe stop srv2 | Out-Null
+& sc.exe config srvnet start= disabled | Out-Null
+& sc.exe stop srvnet | Out-Null
 Start-Sleep -Seconds 1
 
-# 2. Check if Port 445 is still held by Windows kernel (PID 4 / srvnet)
 $port445 = Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue
 if ($port445) {
     Write-Host "[2/3] Port 445 is still held by PID $($port445[0].OwningProcess). A one-time reboot will release it completely." -ForegroundColor Yellow
@@ -29,7 +29,6 @@ if ($port445) {
     Write-Host "[2/3] Port 445 is FREE!" -ForegroundColor Green
 }
 
-# 3. Ensure Firewall rule for OpenSMB (TCP 445)
 Write-Host "[3/3] Configuring Windows Firewall rule for OpenSMB (TCP 445)..."
 $ruleName = "OpenSMB Server (TCP-In 445)"
 if (-not (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {

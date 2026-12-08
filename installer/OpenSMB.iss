@@ -2,7 +2,7 @@
 ; Compiles into a single distributable dist\OpenSMB-Setup.exe
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 
@@ -30,7 +30,7 @@ AlwaysRestart=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "freeport445"; Description: "Allow OpenSMB to free TCP Port 445 (disables built-in Windows LanmanServer/srv2 & opens Firewall Port 445)"; GroupDescription: "Port 445 Permission (Required for Explorer & Mapped Drives):"
+Name: "freeport445"; Description: "Allow OpenSMB to free TCP Port 445 (disables built-in Windows LanmanServer/srv2/srvnet & opens Firewall Port 445)"; GroupDescription: "Port 445 Permission (Required for Explorer & Mapped Drives):"
 Name: "installservice"; Description: "Install OpenSMB as an auto-start Windows Background Service"; GroupDescription: "Service Configuration:"
 Name: "desktopicon"; Description: "Create a Desktop shortcut for OpenSMB Dashboard"; GroupDescription: "Shortcuts:"
 
@@ -56,7 +56,7 @@ Filename: "sc.exe"; Parameters: "create OpenSMBService binPath= ""\""{app}\Servi
 Filename: "sc.exe"; Parameters: "description OpenSMBService ""OpenSMB Unlimited Local SMB2/3 File Server"""; Flags: runhidden waituntilterminated; Tasks: installservice
 Filename: "sc.exe"; Parameters: "start OpenSMBService"; StatusMsg: "Starting OpenSMB Service..."; Flags: runhidden waituntilterminated; Tasks: installservice
 
-; Step 3: Optional launch of OpenSMB Dashboard
+; Step 3: Launch OpenSMB Dashboard via ShellExecute (fixes UAC elevation code 740)
 Filename: "{app}\UI\{#MyAppExeName}"; Description: "Launch OpenSMB Dashboard"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
@@ -74,8 +74,8 @@ var
 begin
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('freeport445') then
   begin
-    // Check if PID 4 (Windows kernel) still holds TCP Port 445
-    if Exec('cmd.exe', '/C netstat -ano -p TCP | findstr ":445 " | findstr "LISTENING" | findstr " 4"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    // Exit code 0 means PID 4 (Windows kernel) still holds Port 445 -> prompt reboot
+    if Exec('powershell.exe', '-NoProfile -Command "if (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq 4 }) { exit 0 } else { exit 1 }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       Port445StillBusyBySystem := (ResultCode = 0);
     end;
@@ -84,6 +84,5 @@ end;
 
 function NeedRestart(): Boolean;
 begin
-  // Only prompt user to reboot if Windows kernel (PID 4) is still holding Port 445
   Result := Port445StillBusyBySystem;
 end;
