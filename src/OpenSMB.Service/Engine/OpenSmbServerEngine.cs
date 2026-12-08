@@ -92,7 +92,6 @@ public sealed class OpenSmbServerEngine : IDisposable
                     }
                 };
 
-                // DirectTCPTransport listens on Port 445; enableSMB2 enables SMB 2.0, 2.1, and 3.0 in SMBLibrary 1.5.x
                 _server.Start(
                     bindIp,
                     SMBTransportType.DirectTCPTransport,
@@ -260,11 +259,17 @@ public sealed class OpenSmbServerEngine : IDisposable
                 continue;
             }
 
-            Directory.CreateDirectory(cfg.LocalPath);
+            var shareName = cfg.Name.Trim();
+            var normalizedPath = Path.GetFullPath(cfg.LocalPath.Trim()).TrimEnd('\\', '/');
+            if (normalizedPath.Length == 2 && normalizedPath[1] == ':')
+            {
+                normalizedPath += "\\";
+            }
 
-            // NTDirectoryFileSystem passes IO directly to local Windows NTFS (native locks & full disk speed)
-            var ntFileStore = new NTDirectoryFileSystem(cfg.LocalPath);
-            var share = new FileSystemShare(cfg.Name, ntFileStore);
+            Directory.CreateDirectory(normalizedPath);
+
+            var ntFileStore = new NTDirectoryFileSystem(normalizedPath);
+            var share = new FileSystemShare(shareName, ntFileStore);
 
             var capturedCfg = cfg;
             share.AccessRequested += (_, args) =>
@@ -273,6 +278,7 @@ public sealed class OpenSmbServerEngine : IDisposable
             };
 
             shares.Add(share);
+            _logger.LogInformation("Mounted share '{ShareName}' -> '{LocalPath}'", shareName, normalizedPath);
         }
 
         return shares;

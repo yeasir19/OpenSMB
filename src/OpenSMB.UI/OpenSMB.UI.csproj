@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>OpenSMB.UI</AssemblyName>
     <RootNamespace>OpenSMB.UI</RootNamespace>
     <ApplicationIcon>..\..\assets\OpenSMB.ico</ApplicationIcon>
@@ -14,6 +15,9 @@
 
   <ItemGroup>
     <Resource Include="..\..\assets\OpenSMB.png" Link="Assets\OpenSMB.png" />
+    <Content Include="..\..\assets\OpenSMB.ico" Link="Assets\OpenSMB.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>
