@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>OpenSMB.UI</AssemblyName>
+    <RootNamespace>OpenSMB.UI</RootNamespace>
+    <ApplicationIcon>..\..\assets\OpenSMB.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\assets\OpenSMB.png" Link="Assets\OpenSMB.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenSMB.Core\OpenSMB.Core.csproj" />
+  </ItemGroup>
+
+</Project>

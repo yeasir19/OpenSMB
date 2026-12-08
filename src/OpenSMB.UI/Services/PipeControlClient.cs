@@ -1,0 +1,64 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using OpenSMB.Core.Ipc;
+using OpenSMB.Core.Models;
+
+namespace OpenSMB.UI.Services;
+
+public sealed class PipeControlClient
+{
+    public async Task<PipeResponse> SendCommandAsync(string command, object? payload = null, int timeoutMs = 4000)
+    {
+        try
+        {
+            await using var client = new NamedPipeClientStream(".", PipeConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(timeoutMs);
+
+            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
+            await using var writer = new StreamWriter(client, Encoding.UTF8, leaveOpen: true) { AutoFlush = true };
+
+            var request = new PipeRequest
+            {
+                Command = command,
+                PayloadJson = payload is null ? null : JsonSerializer.Serialize(payload)
+            };
+
+            await writer.WriteLineAsync(JsonSerializer.Serialize(request));
+            var responseLine = await reader.ReadLineAsync();
+
+            if (string.IsNullOrWhiteSpace(responseLine))
+            {
+                return PipeResponse.Fail("Empty response from OpenSMB.Service.");
+            }
+
+            return JsonSerializer.Deserialize<PipeResponse>(responseLine)
+                   ?? PipeResponse.Fail("Invalid JSON response.");
+        }
+        catch (TimeoutException)
+        {
+            return PipeResponse.Fail("OpenSMB.Service is not running. Start OpenSMB.Service first.");
+        }
+        catch (Exception ex)
+        {
+            return PipeResponse.Fail($"IPC Error: {ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, ServerStatusDto? Status, string Message)> GetStatusAsync()
+    {
+        var resp = await SendCommandAsync(PipeCommands.GetStatus);
+        if (!resp.Success || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return (false, null, resp.Message);
+        return (true, JsonSerializer.Deserialize<ServerStatusDto>(resp.PayloadJson), resp.Message);
+    }
+
+    public async Task<(bool Ok, AppConfig? Config, string Message)> GetConfigAsync()
+    {
+        var resp = await SendCommandAsync(PipeCommands.GetConfig);
+        if (!resp.Success || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return (false, null, resp.Message);
+        return (true, JsonSerializer.Deserialize<AppConfig>(resp.PayloadJson), resp.Message);
+    }
+}

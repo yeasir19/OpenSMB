@@ -1,0 +1,19 @@
+# Build & publish outputs
+[Bb]in/
+[Oo]bj/
+publish/
+dist/
+
+# IDE & user files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Temporary & archive files
+*.log
+*.tmp
+*.zip

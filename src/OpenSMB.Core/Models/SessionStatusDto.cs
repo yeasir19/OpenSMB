@@ -1,0 +1,33 @@
+namespace OpenSMB.Core.Models;
+
+public sealed class ServerStatusDto
+{
+    public bool IsRunning { get; set; }
+    public int Port { get; set; } = 445;
+    public string BindAddress { get; set; } = "0.0.0.0";
+    public string LastError { get; set; } = string.Empty;
+    public DateTimeOffset? StartedAtUtc { get; set; }
+    public Port445StateDto Port445 { get; set; } = new();
+    public List<ActiveSessionDto> ActiveSessions { get; set; } = new();
+    public int ShareCount { get; set; }
+    public int UserCount { get; set; }
+}
+
+public sealed class Port445StateDto
+{
+    public bool IsPortBusy { get; set; }
+    public int? OwningPid { get; set; }
+    public string OwningProcessName { get; set; } = string.Empty;
+    public string LanmanServerStatus { get; set; } = "Unknown";
+    public bool RequiresRebootToFreePort { get; set; }
+}
+
+public sealed class ActiveSessionDto
+{
+    public string ClientEndPoint { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string Dialect { get; set; } = string.Empty;
+    public DateTime CreationTimeUtc { get; set; }
+    public int OpenFileCount { get; set; }
+    public List<string> OpenFiles { get; set; } = new();
+}
