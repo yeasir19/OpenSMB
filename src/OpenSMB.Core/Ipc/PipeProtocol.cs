@@ -18,6 +18,14 @@ public static class PipeCommands
     public const string RestoreWindowsSharing = "RESTORE_WINDOWS_SHARING";
     public const string DisconnectClient = "DISCONNECT_CLIENT";
     public const string GetLogs = "GET_LOGS";
+    public const string ExportBackup = "EXPORT_BACKUP";
+    public const string ImportBackup = "IMPORT_BACKUP";
+}
+
+public sealed class BackupIpcPayload
+{
+    public string Passphrase { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
 }
 
 public sealed class PipeRequest

@@ -136,7 +136,9 @@ public sealed class ConfigStore
                         .Where(r => !string.IsNullOrWhiteSpace(r))
                         .Select(r => r.Trim())
                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList()
+                        .ToList(),
+                    MaxReadMbPerSec = Math.Max(0, incomingConfig.Server?.MaxReadMbPerSec ?? 0),
+                    MaxWriteMbPerSec = Math.Max(0, incomingConfig.Server?.MaxWriteMbPerSec ?? 0)
                 },
                 Users = new List<UserConfig>(),
                 Shares = new List<ShareConfig>()
@@ -180,6 +182,10 @@ public sealed class ConfigStore
                 });
             }
 
+            var validUsernames = normalized.Users
+                .Select(u => u.Username)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             foreach (var s in incomingConfig.Shares ?? Enumerable.Empty<ShareConfig>())
             {
                 var name = (s.Name ?? string.Empty).Trim();
@@ -193,8 +199,16 @@ public sealed class ConfigStore
                 {
                     Name = name,
                     LocalPath = path,
-                    ReadOnlyUsers = (s.ReadOnlyUsers ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                    ReadWriteUsers = (s.ReadWriteUsers ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    ReadOnlyUsers = (s.ReadOnlyUsers ?? new List<string>())
+                        .Where(x => !string.IsNullOrWhiteSpace(x) && validUsernames.Contains(x.Trim()))
+                        .Select(x => x.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                    ReadWriteUsers = (s.ReadWriteUsers ?? new List<string>())
+                        .Where(x => !string.IsNullOrWhiteSpace(x) && validUsernames.Contains(x.Trim()))
+                        .Select(x => x.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
                     AllowAllAuthenticatedRead = s.AllowAllAuthenticatedRead,
                     AllowAllAuthenticatedWrite = s.AllowAllAuthenticatedWrite,
                     IsEnabled = s.IsEnabled
@@ -220,7 +234,9 @@ public sealed class ConfigStore
                 AutoFreePort445 = source.Server.AutoFreePort445,
                 IdleTimeoutMinutes = source.Server.IdleTimeoutMinutes,
                 IpFilterMode = source.Server.IpFilterMode,
-                IpRules = new List<string>(source.Server.IpRules ?? new List<string>())
+                IpRules = new List<string>(source.Server.IpRules ?? new List<string>()),
+                MaxReadMbPerSec = source.Server.MaxReadMbPerSec,
+                MaxWriteMbPerSec = source.Server.MaxWriteMbPerSec
             },
             Users = source.Users.Select(u => new UserConfig
             {

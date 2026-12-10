@@ -114,4 +114,20 @@ public sealed class ServiceEngineTests : IDisposable
         Assert.False(state.IsPortBusy);
         Assert.False(state.IsOwnedByOpenSmb);
     }
+
+    [Fact]
+    public void TransferStats_UpdatesBandwidthLimitsWithoutThrowing()
+    {
+        var stats = new TransferStats();
+        stats.UpdateLimits(10, 5);
+        stats.AddRead(1024);
+        stats.AddWritten(2048);
+
+        Assert.Equal(1024, stats.TotalBytesRead);
+        Assert.Equal(2048, stats.TotalBytesWritten);
+
+        stats.UpdateLimits(0, 0);
+        stats.AddRead(4096);
+        Assert.Equal(5120, stats.TotalBytesRead);
+    }
 }

@@ -73,4 +73,16 @@ public sealed class PipeControlClient
 
     public Task<PipeResponse> DisconnectClientAsync(string clientEndPoint) =>
         SendCommandAsync(PipeCommands.DisconnectClient, clientEndPoint);
+
+    public async Task<(bool Ok, string BackupJson, string Message)> ExportBackupAsync(string passphrase)
+    {
+        var resp = await SendCommandAsync(PipeCommands.ExportBackup, new BackupIpcPayload { Passphrase = passphrase }, timeoutMs: 8000);
+        if (!resp.Success || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return (false, string.Empty, resp.Message);
+        var content = JsonSerializer.Deserialize<string>(resp.PayloadJson) ?? string.Empty;
+        return (true, content, resp.Message);
+    }
+
+    public Task<PipeResponse> ImportBackupAsync(string backupJson, string passphrase) =>
+        SendCommandAsync(PipeCommands.ImportBackup, new BackupIpcPayload { Content = backupJson, Passphrase = passphrase }, timeoutMs: 10000);
 }

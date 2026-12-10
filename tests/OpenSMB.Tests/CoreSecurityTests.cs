@@ -110,4 +110,48 @@ public sealed class CoreSecurityTests : IDisposable
     {
         Assert.Equal(expected, IpFilterEvaluator.IsValidRule(rule));
     }
+
+    [Fact]
+    public void ConfigStore_PrunesStaleSharePermissionsOnSave()
+    {
+        var store = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var cfg = store.LoadOrCreateDefault();
+
+        cfg.Users.Add(new UserConfig { Username = "alice", Password = "Password!1", IsEnabled = true });
+        cfg.Shares.Add(new ShareConfig
+        {
+            Name = "Team",
+            LocalPath = Path.Combine(_tempDir, "Team"),
+            ReadOnlyUsers = { "alice", "deleted_user" },
+            ReadWriteUsers = { "ghost_user" },
+            AllowAllAuthenticatedRead = false
+        });
+
+        var saved = store.Save(cfg);
+        Assert.Single(saved.Shares[0].ReadOnlyUsers);
+        Assert.Equal("alice", saved.Shares[0].ReadOnlyUsers[0]);
+        Assert.Empty(saved.Shares[0].ReadWriteUsers);
+    }
+
+    [Fact]
+    public void ConfigBackupService_RoundTripsAndRejectsWrongPassphrase()
+    {
+        var cfg = new AppConfig
+        {
+            Server = new ServerSettings { MaxReadMbPerSec = 25, MaxWriteMbPerSec = 10, IpFilterMode = IpFilterModes.AllowList, IpRules = { "192.168.1.0/24" } },
+            Users = { new UserConfig { Username = "yeasir", FullName = "Yeasir", Password = "BackupUser!99", IsEnabled = true } },
+            Shares = { new ShareConfig { Name = "Work", LocalPath = @"D:\Work", ReadWriteUsers = { "yeasir" } } }
+        };
+
+        var backupJson = ConfigBackupService.ExportToJson(cfg, "StrongPass!2026");
+        Assert.DoesNotContain("BackupUser!99", backupJson);
+
+        var restored = ConfigBackupService.ImportFromJson(backupJson, "StrongPass!2026");
+        Assert.Equal("BackupUser!99", restored.Users[0].Password);
+        Assert.Equal(25, restored.Server.MaxReadMbPerSec);
+        Assert.Equal(10, restored.Server.MaxWriteMbPerSec);
+        Assert.Equal("Work", restored.Shares[0].Name);
+
+        Assert.Throws<UnauthorizedAccessException>(() => ConfigBackupService.ImportFromJson(backupJson, "WrongPass"));
+    }
 }

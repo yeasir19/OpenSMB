@@ -1,30 +1,97 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using SMBLibrary;
 
 namespace OpenSMB.Service.Engine;
+
+public sealed class BandwidthBucket
+{
+    private readonly object _gate = new();
+    private long _rateBytesPerSec;
+    private double _tokens;
+    private long _lastTimestamp = Stopwatch.GetTimestamp();
+
+    public void SetLimitMbPerSec(double mbPerSec)
+    {
+        long bytesPerSec = mbPerSec > 0 ? (long)(mbPerSec * 1024 * 1024) : 0;
+        lock (_gate)
+        {
+            _rateBytesPerSec = bytesPerSec;
+            _tokens = bytesPerSec;
+            _lastTimestamp = Stopwatch.GetTimestamp();
+        }
+    }
+
+    public void Consume(int bytes)
+    {
+        if (bytes <= 0) return;
+
+        int sleepMs = 0;
+        lock (_gate)
+        {
+            long rate = _rateBytesPerSec;
+            if (rate <= 0) return;
+
+            long now = Stopwatch.GetTimestamp();
+            double elapsedSec = (double)(now - _lastTimestamp) / Stopwatch.Frequency;
+            _lastTimestamp = now;
+
+            _tokens = Math.Min(rate, _tokens + elapsedSec * rate);
+            _tokens -= bytes;
+
+            if (_tokens < 0)
+            {
+                sleepMs = (int)Math.Clamp(-_tokens / rate * 1000.0, 1, 500);
+            }
+        }
+
+        if (sleepMs > 0)
+        {
+            Thread.Sleep(sleepMs);
+        }
+    }
+}
 
 public sealed class TransferStats
 {
     private long _totalBytesRead;
     private long _totalBytesWritten;
 
+    public BandwidthBucket ReadLimiter { get; } = new();
+    public BandwidthBucket WriteLimiter { get; } = new();
+
     public long TotalBytesRead => Interlocked.Read(ref _totalBytesRead);
     public long TotalBytesWritten => Interlocked.Read(ref _totalBytesWritten);
 
-    public void AddRead(long bytes)
+    public void UpdateLimits(double maxReadMbPerSec, double maxWriteMbPerSec)
     {
-        if (bytes > 0) Interlocked.Add(ref _totalBytesRead, bytes);
+        ReadLimiter.SetLimitMbPerSec(maxReadMbPerSec);
+        WriteLimiter.SetLimitMbPerSec(maxWriteMbPerSec);
     }
 
-    public void AddWritten(long bytes)
+    public void AddRead(int bytes)
     {
-        if (bytes > 0) Interlocked.Add(ref _totalBytesWritten, bytes);
+        if (bytes > 0)
+        {
+            Interlocked.Add(ref _totalBytesRead, bytes);
+            ReadLimiter.Consume(bytes);
+        }
+    }
+
+    public void AddWritten(int bytes)
+    {
+        if (bytes > 0)
+        {
+            Interlocked.Add(ref _totalBytesWritten, bytes);
+            WriteLimiter.Consume(bytes);
+        }
     }
 }
 
 /// <summary>
-/// Wraps an INTFileStore to measure live read/write throughput and log file creation, deletion, and rename audit events.
+/// Wraps an INTFileStore to measure live read/write throughput, enforce optional bandwidth limits,
+/// and log file creation, deletion, and rename audit events.
 /// </summary>
 public sealed class ObservableFileStore : INTFileStore
 {

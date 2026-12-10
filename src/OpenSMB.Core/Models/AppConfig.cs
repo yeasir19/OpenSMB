@@ -20,6 +20,8 @@ public sealed class ServerSettings
     public int IdleTimeoutMinutes { get; set; } = 0;
     public string IpFilterMode { get; set; } = "Disabled";
     public List<string> IpRules { get; set; } = new();
+    public double MaxReadMbPerSec { get; set; } = 0;
+    public double MaxWriteMbPerSec { get; set; } = 0;
 }
 
 public sealed class UserConfig

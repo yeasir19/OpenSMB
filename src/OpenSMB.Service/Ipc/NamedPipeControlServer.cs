@@ -172,6 +172,24 @@ public sealed class NamedPipeControlServer
             case PipeCommands.GetLogs:
                 return PipeResponse.Ok(_logBuffer.GetRecentLines());
 
+            case PipeCommands.ExportBackup:
+                if (string.IsNullOrWhiteSpace(request.PayloadJson))
+                    return PipeResponse.Fail("Missing backup passphrase.");
+                var expReq = JsonSerializer.Deserialize<BackupIpcPayload>(request.PayloadJson);
+                if (expReq is null)
+                    return PipeResponse.Fail("Invalid backup request.");
+                var exp = _engine.ExportEncryptedBackup(expReq.Passphrase);
+                return exp.Success ? PipeResponse.Ok(exp.BackupJson, exp.Message) : PipeResponse.Fail(exp.Message);
+
+            case PipeCommands.ImportBackup:
+                if (string.IsNullOrWhiteSpace(request.PayloadJson))
+                    return PipeResponse.Fail("Missing backup payload.");
+                var impReq = JsonSerializer.Deserialize<BackupIpcPayload>(request.PayloadJson);
+                if (impReq is null)
+                    return PipeResponse.Fail("Invalid backup payload.");
+                var imp = _engine.ImportEncryptedBackup(impReq.Content, impReq.Passphrase);
+                return imp.Success ? PipeResponse.Ok(_engine.GetStatus(), imp.Message) : PipeResponse.Fail(imp.Message);
+
             default:
                 return PipeResponse.Fail($"Unknown command: {request.Command}");
         }

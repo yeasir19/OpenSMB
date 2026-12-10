@@ -26,13 +26,15 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.4.6";
+    private const string AppVersion = "v1.4.7";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
+    private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
     private const string CreatorProfileUrl = "https://github.com/yeasir19";
     private const string RegistryPrefsPath = @"Software\OpenSMB";
     private const string RegistryRunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "OpenSMB";
+    private const string StartupConfiguredValueName = "StartupConfigured";
     private const string SkippedVersionValueName = "SkippedUpdateVersion";
     private static readonly char[] InvalidShareChars = { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
 
@@ -62,6 +64,7 @@ public partial class MainWindow : Window
     private UpdateCheckResult? _pendingUpdate;
     private bool _isServerRunning;
     private string _selectedHostAddress = Environment.MachineName;
+    private string _selectedDashboardShare = string.Empty;
     private UIElement? _currentPage;
 
     // Modal state
@@ -70,6 +73,8 @@ public partial class MainWindow : Window
     private int _editingUserIndex = -1;
     private UserConfig? _editingUserOriginal;
     private TaskCompletionSource<bool>? _alertTcs;
+    private TaskCompletionSource<string?>? _backupPassTcs;
+    private bool _backupPassRequireConfirm;
 
     private readonly ObservableCollection<ActiveSessionDto> _sessions = new();
     private readonly ObservableCollection<ShareConfig> _shares = new();
@@ -77,6 +82,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
     private readonly List<EndpointOption> _endpointOptions = new();
     private List<string> _rawLogLines = new();
+    private string _lastRenderedLogs = string.Empty;
 
     public MainWindow()
     {
@@ -84,6 +90,8 @@ public partial class MainWindow : Window
 
         _currentPage = PageDashboard;
         AboutVersionText.Text = AppVersion;
+        EnsureDefaultWindowsStartupPreference();
+        UpdateAboutEnvironmentSummary(null);
 
         SessionsGrid.ItemsSource = _sessions;
         SharesGrid.ItemsSource = _shares;
@@ -97,7 +105,14 @@ public partial class MainWindow : Window
         InitializeSystemTray();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _pollTimer.Tick += async (_, _) => await RefreshStatusAsync();
+        _pollTimer.Tick += async (_, _) =>
+        {
+            await RefreshStatusAsync();
+            if (PageLogs.Visibility == Visibility.Visible)
+            {
+                await RefreshLogsAsync();
+            }
+        };
 
         if (App.StartMinimized)
         {
@@ -118,16 +133,12 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
     }
 
-    // --- Centered In-Window Dialog Helper ---
-    private Task ShowInfoAsync(string title, string message)
-    {
-        return ShowOverlayAlertAsync(title, message, isConfirm: false, okLabel: "OK");
-    }
+    // --- Centered In-Window Dialog & Passphrase Helpers ---
+    private Task ShowInfoAsync(string title, string message) =>
+        ShowOverlayAlertAsync(title, message, isConfirm: false, okLabel: "OK");
 
-    private Task<bool> ShowConfirmAsync(string title, string message, string yesLabel = "Yes", string noLabel = "Cancel")
-    {
-        return ShowOverlayAlertAsync(title, message, isConfirm: true, okLabel: yesLabel, cancelLabel: noLabel);
-    }
+    private Task<bool> ShowConfirmAsync(string title, string message, string yesLabel = "Yes", string noLabel = "Cancel") =>
+        ShowOverlayAlertAsync(title, message, isConfirm: true, okLabel: yesLabel, cancelLabel: noLabel);
 
     private Task<bool> ShowOverlayAlertAsync(string title, string message, bool isConfirm, string okLabel = "OK", string cancelLabel = "Cancel")
     {
@@ -154,6 +165,53 @@ public partial class MainWindow : Window
     {
         AlertOverlay.Visibility = Visibility.Collapsed;
         _alertTcs?.TrySetResult(false);
+    }
+
+    private Task<string?> PromptBackupPassphraseAsync(string title, string subtitle, bool requireConfirm, string okLabel)
+    {
+        _backupPassTcs?.TrySetResult(null);
+        _backupPassTcs = new TaskCompletionSource<string?>();
+        _backupPassRequireConfirm = requireConfirm;
+
+        BackupPassphraseTitle.Text = title;
+        BackupPassphraseSubtitle.Text = subtitle;
+        BackupPassphraseBox.Clear();
+        BackupPassphraseConfirmBox.Clear();
+        BackupPassphraseConfirmPanel.Visibility = requireConfirm ? Visibility.Visible : Visibility.Collapsed;
+        BackupPassphraseOkBtn.Content = okLabel;
+        BackupPassphraseOverlay.Visibility = Visibility.Visible;
+        BackupPassphraseBox.Focus();
+
+        return _backupPassTcs.Task;
+    }
+
+    private async void BackupPassphraseOkBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var pass = BackupPassphraseBox.Password;
+        if (string.IsNullOrWhiteSpace(pass) || pass.Length < 4)
+        {
+            await ShowInfoAsync("Passphrase Too Short", "Enter a passphrase of at least 4 characters.");
+            return;
+        }
+
+        if (_backupPassRequireConfirm && pass != BackupPassphraseConfirmBox.Password)
+        {
+            await ShowInfoAsync("Mismatch", "Passphrases do not match.");
+            return;
+        }
+
+        BackupPassphraseBox.Clear();
+        BackupPassphraseConfirmBox.Clear();
+        BackupPassphraseOverlay.Visibility = Visibility.Collapsed;
+        _backupPassTcs?.TrySetResult(pass);
+    }
+
+    private void BackupPassphraseCancelBtn_Click(object sender, RoutedEventArgs e)
+    {
+        BackupPassphraseBox.Clear();
+        BackupPassphraseConfirmBox.Clear();
+        BackupPassphraseOverlay.Visibility = Visibility.Collapsed;
+        _backupPassTcs?.TrySetResult(null);
     }
 
     // --- System Tray ---
@@ -247,7 +305,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // --- Network Detection ---
+    // --- Network & Share Selection ---
     private void PopulateNetworkOptions()
     {
         _endpointOptions.Clear();
@@ -283,6 +341,36 @@ public partial class MainWindow : Window
 
         BindAddressCombo.ItemsSource = bindItems;
         BindAddressCombo.SelectedValuePath = nameof(EndpointOption.Address);
+    }
+
+    private void PopulateDashboardShares()
+    {
+        var enabledNames = _shares
+            .Where(s => s.IsEnabled && !string.IsNullOrWhiteSpace(s.Name))
+            .Select(s => s.Name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var previous = _selectedDashboardShare;
+        DashboardShareCombo.ItemsSource = enabledNames;
+        DashboardShareCombo.IsEnabled = enabledNames.Count > 0;
+
+        if (enabledNames.Count == 0)
+        {
+            _selectedDashboardShare = string.Empty;
+            DashboardShareCombo.SelectedIndex = -1;
+        }
+        else if (!string.IsNullOrEmpty(previous) && enabledNames.Contains(previous, StringComparer.OrdinalIgnoreCase))
+        {
+            var match = enabledNames.First(n => string.Equals(n, previous, StringComparison.OrdinalIgnoreCase));
+            _selectedDashboardShare = match;
+            DashboardShareCombo.SelectedItem = match;
+        }
+        else
+        {
+            _selectedDashboardShare = enabledNames[0];
+            DashboardShareCombo.SelectedIndex = 0;
+        }
     }
 
     private static List<(string Ip, string Name, int Priority)> DetectRankedLanIps()
@@ -346,6 +434,15 @@ public partial class MainWindow : Window
         }
     }
 
+    private void DashboardShareCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (DashboardShareCombo.SelectedItem is string shareName)
+        {
+            _selectedDashboardShare = shareName;
+            UpdateQuickAccessText();
+        }
+    }
+
     private string GetSampleUsername() =>
         _users.FirstOrDefault(u => u.IsEnabled)?.Username
         ?? _users.FirstOrDefault()?.Username
@@ -353,10 +450,12 @@ public partial class MainWindow : Window
 
     private void UpdateQuickAccessText()
     {
-        var firstShare = _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
+        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
+            ? _selectedDashboardShare
+            : _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
         var sampleUser = GetSampleUsername();
 
-        if (string.IsNullOrWhiteSpace(firstShare))
+        if (string.IsNullOrWhiteSpace(activeShare))
         {
             HostLanBannerText.Text = $@"\\{_selectedHostAddress}  (Add a shared folder first)";
             ClientGuideText.Text =
@@ -366,10 +465,10 @@ public partial class MainWindow : Window
         }
         else
         {
-            HostLanBannerText.Text = $@"\\{_selectedHostAddress}\{firstShare}";
+            HostLanBannerText.Text = $@"\\{_selectedHostAddress}\{activeShare}";
             ClientGuideText.Text =
-                $"Open in Windows File Explorer:\n  \\\\{_selectedHostAddress}\\{firstShare}\n\n" +
-                $"Map as a Network Drive (Command Prompt / PowerShell):\n  net use Z: \\\\{_selectedHostAddress}\\{firstShare} /user:{sampleUser} <password> /persistent:yes";
+                $"Open in Windows File Explorer:\n  \\\\{_selectedHostAddress}\\{activeShare}\n\n" +
+                $"Map as a Network Drive (Command Prompt / PowerShell):\n  net use Z: \\\\{_selectedHostAddress}\\{activeShare} /user:{sampleUser} <password> /persistent:yes";
         }
     }
 
@@ -418,7 +517,11 @@ public partial class MainWindow : Window
         ShowPage(PageLogs, NavLogsBtn);
         await RefreshLogsAsync();
     }
-    private void NavAboutBtn_Click(object sender, RoutedEventArgs e) => ShowPage(PageAbout, NavAboutBtn);
+    private void NavAboutBtn_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateAboutEnvironmentSummary(_lastStatus);
+        ShowPage(PageAbout, NavAboutBtn);
+    }
 
     private void SidebarStatus_Click(object sender, MouseButtonEventArgs e) => ShowPage(PageSettings, NavSettingsBtn);
     private async void KpiSessions_Click(object sender, MouseButtonEventArgs e)
@@ -444,6 +547,7 @@ public partial class MainWindow : Window
         foreach (var u in _config.Users) _users.Add(u);
 
         PopulateSettingsControls(_config.Server);
+        PopulateDashboardShares();
         UpdateQuickAccessText();
     }
 
@@ -459,13 +563,23 @@ public partial class MainWindow : Window
         SettingSmb2Check.IsChecked = s.EnableSmb2;
         SettingSmb1Check.IsChecked = s.EnableSmb1;
         SettingAutoFreePortCheck.IsChecked = s.AutoFreePort445;
+
         SettingIdleTimeoutCombo.SelectedValue = s.IdleTimeoutMinutes.ToString();
         if (SettingIdleTimeoutCombo.SelectedIndex < 0) SettingIdleTimeoutCombo.SelectedIndex = 0;
+
+        SelectDoubleComboItem(SettingMaxReadCombo, s.MaxReadMbPerSec);
+        SelectDoubleComboItem(SettingMaxWriteCombo, s.MaxWriteMbPerSec);
 
         IpFilterModeCombo.SelectedValue = string.IsNullOrWhiteSpace(s.IpFilterMode) ? IpFilterModes.Disabled : s.IpFilterMode;
         if (IpFilterModeCombo.SelectedIndex < 0) IpFilterModeCombo.SelectedIndex = 0;
         IpRulesBox.Text = string.Join(Environment.NewLine, s.IpRules ?? new List<string>());
         SettingStartWithWindowsCheck.IsChecked = IsWindowsStartupEnabled();
+    }
+
+    private static void SelectDoubleComboItem(System.Windows.Controls.ComboBox combo, double value)
+    {
+        combo.SelectedValue = ((int)Math.Round(value)).ToString();
+        if (combo.SelectedIndex < 0) combo.SelectedIndex = 0;
     }
 
     private async Task RefreshStatusAsync()
@@ -481,8 +595,10 @@ public partial class MainWindow : Window
             RebootBanner.Visibility = Visibility.Collapsed;
             SetupOverlay.Visibility = Visibility.Collapsed;
             ToolsPortDetailText.Text = msg;
-            UseOpenSmbPortBtn.IsEnabled = true;
+            UseOpenSmbPortBtn.IsEnabled = false;
+            RestoreWinSharingBtn.IsEnabled = false;
             UseOpenSmbPortBtn.Content = "Use OpenSMB on Port 445";
+            UpdateAboutEnvironmentSummary(null);
             return;
         }
 
@@ -524,15 +640,29 @@ public partial class MainWindow : Window
         KpiPort445.Text = p445Text;
         ToolsPortDetailText.Text = $"Port {status.Port}: {p445Text}";
 
-        bool openSmbActiveOn445 = p445.IsOwnedByOpenSmb && status.IsRunning;
-        UseOpenSmbPortBtn.IsEnabled = !openSmbActiveOn445;
-        UseOpenSmbPortBtn.Content = openSmbActiveOn445 ? "OpenSMB Active on Port 445" : "Use OpenSMB on Port 445";
-        UseOpenSmbPortBtn.ToolTip = openSmbActiveOn445
-            ? "OpenSMB is currently active on Port 445."
-            : "Switch off built-in Windows sharing so OpenSMB can use Port 445.";
+        // Exact rule:
+        // - Use OpenSMB on Port 445 is enabled ONLY when Windows occupies Port 445.
+        // - Restore Built-in Windows Sharing is enabled ONLY when Windows is NOT occupying Port 445.
+        bool windowsOccupying445 = !p445.IsOwnedByOpenSmb &&
+            ((p445.IsPortBusy && p445.OwningPid == 4) ||
+             string.Equals(p445.LanmanServerStatus, "Running", StringComparison.OrdinalIgnoreCase));
+
+        UseOpenSmbPortBtn.IsEnabled = windowsOccupying445;
+        UseOpenSmbPortBtn.Content = p445.IsOwnedByOpenSmb && status.IsRunning
+            ? "OpenSMB Active on Port 445"
+            : "Use OpenSMB on Port 445";
+        UseOpenSmbPortBtn.ToolTip = windowsOccupying445
+            ? "Windows built-in sharing is using Port 445. Click to switch to OpenSMB."
+            : "Port 445 is not currently occupied by Windows.";
+
+        RestoreWinSharingBtn.IsEnabled = !windowsOccupying445;
+        RestoreWinSharingBtn.ToolTip = !windowsOccupying445
+            ? "Re-enable built-in Windows file sharing on Port 445."
+            : "Built-in Windows file sharing is already active.";
 
         SyncSessionsFlickerFree(status.ActiveSessions);
         UpdateSelectedSessionFiles();
+        UpdateAboutEnvironmentSummary(status);
 
         if (_trayIcon is not null)
         {
@@ -540,6 +670,23 @@ public partial class MainWindow : Window
                 ? $"OpenSMB — Running ({status.ActiveSessions.Count} connected)"
                 : "OpenSMB — Stopped";
         }
+    }
+
+    private void UpdateAboutEnvironmentSummary(ServerStatusDto? status)
+    {
+        bool hasGlobalRuntime = GitHubUpdaterService.HasGlobalDotNet8DesktopRuntime();
+        AboutUpdateModePill.Text = hasGlobalRuntime ? "Slim Updates (3.2 MB)" : "Standalone Updates";
+
+        var serviceState = status is null ? "Offline" : (status.IsRunning ? "Running (Port 445)" : "Stopped");
+        var dataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "OpenSMB");
+
+        AboutSystemSummaryText.Text =
+            $"Computer Name: {Environment.MachineName}\n" +
+            $"Service Status: {serviceState}\n" +
+            $"Shared Folders: {_shares.Count(s => s.IsEnabled)} active / {_shares.Count} total\n" +
+            $"User Accounts: {_users.Count(u => u.IsEnabled)} active / {_users.Count} total\n" +
+            $"Global .NET 8 Runtime: {(hasGlobalRuntime ? "Detected (x64)" : "Bundled Mode")}\n" +
+            $"Data Folder: {dataPath}";
     }
 
     private void SyncSessionsFlickerFree(List<ActiveSessionDto> latest)
@@ -673,8 +820,10 @@ public partial class MainWindow : Window
 
     private async void DashCopyDriveCmdBtn_Click(object sender, RoutedEventArgs e)
     {
-        var firstShare = _shares.FirstOrDefault(s => s.IsEnabled)?.Name ?? "<ShareName>";
-        Wpf.Clipboard.SetText($@"net use Z: \\{_selectedHostAddress}\{firstShare} /user:{GetSampleUsername()} <password> /persistent:yes");
+        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
+            ? _selectedDashboardShare
+            : (_shares.FirstOrDefault(s => s.IsEnabled)?.Name ?? "<ShareName>");
+        Wpf.Clipboard.SetText($@"net use Z: \\{_selectedHostAddress}\{activeShare} /user:{GetSampleUsername()} <password> /persistent:yes");
 
         DashCopyDriveCmdBtn.Content = "Copied!";
         await Task.Delay(1200);
@@ -683,10 +832,12 @@ public partial class MainWindow : Window
 
     private async void CopyLanPathBtn_Click(object sender, RoutedEventArgs e)
     {
-        var firstShare = _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
-        Wpf.Clipboard.SetText(string.IsNullOrWhiteSpace(firstShare)
+        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
+            ? _selectedDashboardShare
+            : _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
+        Wpf.Clipboard.SetText(string.IsNullOrWhiteSpace(activeShare)
             ? $@"\\{_selectedHostAddress}"
-            : $@"\\{_selectedHostAddress}\{firstShare}");
+            : $@"\\{_selectedHostAddress}\{activeShare}");
 
         CopyLanPathBtn.Content = "Copied!";
         await Task.Delay(1200);
@@ -726,6 +877,54 @@ public partial class MainWindow : Window
         {
             await ShowInfoAsync("Disconnect Failed", resp.Message);
         }
+        await RefreshStatusAsync();
+    }
+
+    private async void DisconnectBlockClientBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (SessionsGrid.SelectedItem is not ActiveSessionDto session)
+        {
+            await ShowInfoAsync("Disconnect & Block IP", "Select a connected device first.");
+            return;
+        }
+
+        if (!IPEndPoint.TryParse(session.ClientEndPoint.Trim(), out var ep))
+        {
+            await ShowInfoAsync("Error", $"Could not parse IP address from '{session.ClientEndPoint}'.");
+            return;
+        }
+
+        var clientIp = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4().ToString() : ep.Address.ToString();
+        if (IPAddress.IsLoopback(ep.Address))
+        {
+            await ShowInfoAsync("Loopback Protected", "Loopback addresses (127.0.0.1 / ::1) cannot be blocked.");
+            return;
+        }
+
+        if (!await ShowConfirmAsync(
+            "Disconnect & Block IP",
+            $"Disconnect {session.ClientEndPoint} ({session.Username}) and block IP '{clientIp}' from reconnecting?",
+            "Disconnect & Block"))
+        {
+            return;
+        }
+
+        _config.Server.IpRules ??= new List<string>();
+        if (string.Equals(_config.Server.IpFilterMode, IpFilterModes.AllowList, StringComparison.OrdinalIgnoreCase))
+        {
+            _config.Server.IpRules.RemoveAll(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            _config.Server.IpFilterMode = IpFilterModes.BlockList;
+            if (!_config.Server.IpRules.Any(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase)))
+            {
+                _config.Server.IpRules.Add(clientIp);
+            }
+        }
+
+        await AutoSaveAndApplyAsync();
+        await _pipe.DisconnectClientAsync(session.ClientEndPoint);
         await RefreshStatusAsync();
     }
 
@@ -1128,12 +1327,19 @@ public partial class MainWindow : Window
                 }
             }
 
+            // Clean stale user references from all shares before saving
+            foreach (var share in _shares)
+            {
+                share.ReadOnlyUsers.RemoveAll(u => string.Equals(u, selected.Username, StringComparison.OrdinalIgnoreCase));
+                share.ReadWriteUsers.RemoveAll(u => string.Equals(u, selected.Username, StringComparison.OrdinalIgnoreCase));
+            }
+
             _users.Remove(selected);
             await AutoSaveAndApplyAsync();
         }
     }
 
-    // --- Server Settings & Port 445 ---
+    // --- Server Settings, Port 445 & Encrypted Backup ---
     private async void ApplySettingsBtn_Click(object sender, RoutedEventArgs e)
     {
         bool smb1 = SettingSmb1Check.IsChecked == true;
@@ -1146,9 +1352,9 @@ public partial class MainWindow : Window
         }
 
         var bindIp = BindAddressCombo.SelectedValue?.ToString() ?? "0.0.0.0";
-        int idleMinutes = int.TryParse((SettingIdleTimeoutCombo.SelectedValue as string) ?? (SettingIdleTimeoutCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString(), out var m)
-            ? m
-            : 0;
+        int idleMinutes = ParseComboInt(SettingIdleTimeoutCombo, 0);
+        double maxReadMb = ParseComboInt(SettingMaxReadCombo, 0);
+        double maxWriteMb = ParseComboInt(SettingMaxWriteCombo, 0);
         var ipFilterMode = (IpFilterModeCombo.SelectedValue as string)
             ?? (IpFilterModeCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString()
             ?? IpFilterModes.Disabled;
@@ -1187,6 +1393,8 @@ public partial class MainWindow : Window
         _config.Server.EnableSmb3 = smb3;
         _config.Server.AutoFreePort445 = SettingAutoFreePortCheck.IsChecked == true;
         _config.Server.IdleTimeoutMinutes = idleMinutes;
+        _config.Server.MaxReadMbPerSec = maxReadMb;
+        _config.Server.MaxWriteMbPerSec = maxWriteMb;
         _config.Server.IpFilterMode = ipFilterMode;
         _config.Server.IpRules = parsedRules;
 
@@ -1196,6 +1404,13 @@ public partial class MainWindow : Window
         {
             await ShowInfoAsync("Server Settings", "Server settings saved.");
         }
+    }
+
+    private static int ParseComboInt(System.Windows.Controls.ComboBox combo, int fallback)
+    {
+        var raw = (combo.SelectedValue as string)
+            ?? (combo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString();
+        return int.TryParse(raw, out var val) ? val : fallback;
     }
 
     private async void FreePortBtn_Click(object sender, RoutedEventArgs e)
@@ -1217,7 +1432,91 @@ public partial class MainWindow : Window
         await RefreshStatusAsync();
     }
 
-    // --- Search, Filtering & Throughput Formatting ---
+    private async void ExportBackupBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var pass = await PromptBackupPassphraseAsync(
+            "Export Encrypted Backup",
+            "Choose a passphrase to encrypt your shares, user accounts, and settings. You will need this passphrase to restore on another PC.",
+            requireConfirm: true,
+            okLabel: "Choose Save Location...");
+
+        if (string.IsNullOrEmpty(pass)) return;
+
+        using var dialog = new WinForms.SaveFileDialog
+        {
+            Filter = "OpenSMB Encrypted Backup (*.opensmb)|*.opensmb",
+            FileName = $"OpenSMB-Backup-{DateTime.Now:yyyyMMdd}.opensmb",
+            Title = "Save Encrypted Backup"
+        };
+
+        if (dialog.ShowDialog() != WinForms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            return;
+        }
+
+        var (ok, backupJson, msg) = await _pipe.ExportBackupAsync(pass);
+        if (!ok || string.IsNullOrWhiteSpace(backupJson))
+        {
+            await ShowInfoAsync("Backup Failed", msg);
+            return;
+        }
+
+        try
+        {
+            await File.WriteAllTextAsync(dialog.FileName, backupJson);
+            await ShowInfoAsync("Backup Saved", $"Encrypted backup saved cleanly:\n{dialog.FileName}");
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoAsync("Save Error", $"Could not write backup file: {ex.Message}");
+        }
+    }
+
+    private async void ImportBackupBtn_Click(object sender, RoutedEventArgs e)
+    {
+        using var dialog = new WinForms.OpenFileDialog
+        {
+            Filter = "OpenSMB Encrypted Backup (*.opensmb)|*.opensmb|All Files (*.*)|*.*",
+            Title = "Select Encrypted Backup to Restore"
+        };
+
+        if (dialog.ShowDialog() != WinForms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
+        {
+            return;
+        }
+
+        string backupContent;
+        try
+        {
+            backupContent = await File.ReadAllTextAsync(dialog.FileName);
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoAsync("Read Error", $"Could not read backup file: {ex.Message}");
+            return;
+        }
+
+        var pass = await PromptBackupPassphraseAsync(
+            "Restore From Backup",
+            $"Enter the passphrase used when creating '{Path.GetFileName(dialog.FileName)}'. This will replace your current configuration.",
+            requireConfirm: false,
+            okLabel: "Restore Backup");
+
+        if (string.IsNullOrEmpty(pass)) return;
+
+        var resp = await _pipe.ImportBackupAsync(backupContent, pass);
+        if (!resp.Success)
+        {
+            await ShowInfoAsync("Restore Failed", resp.Message);
+            return;
+        }
+
+        await LoadConfigAsync();
+        await RefreshStatusAsync();
+        await ShowInfoAsync("Restore Complete", resp.Message);
+    }
+
+    // --- Search, Clean 5-Type Filtering & Startup Helpers ---
     private bool FilterShareItem(object obj)
     {
         if (obj is not ShareConfig share) return false;
@@ -1236,20 +1535,13 @@ public partial class MainWindow : Window
                user.FullName.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
-    {
+    private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_shares)?.Refresh();
-    }
 
-    private void UsersSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
-    {
+    private void UsersSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_users)?.Refresh();
-    }
 
-    private void LogsFilter_Changed(object sender, EventArgs e)
-    {
-        ApplyLogsFilter();
-    }
+    private void LogsFilter_Changed(object sender, EventArgs e) => ApplyLogsFilter();
 
     private void ApplyLogsFilter()
     {
@@ -1262,31 +1554,20 @@ public partial class MainWindow : Window
 
         filtered = filterTag switch
         {
-            "Info" => filtered.Where(l => l.Contains("[Information]", StringComparison.OrdinalIgnoreCase)),
-            "Warning" => filtered.Where(l => l.Contains("[Warning]", StringComparison.OrdinalIgnoreCase)),
-            "Error" => filtered.Where(l => l.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
-                                           l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
             "WarnError" => filtered.Where(l => l.Contains("[Warning]", StringComparison.OrdinalIgnoreCase) ||
                                                l.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
                                                l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
-            "Auth" => filtered.Where(l => l.Contains("Incoming SMB connection", StringComparison.OrdinalIgnoreCase) ||
-                                          l.Contains("Disconnected client", StringComparison.OrdinalIgnoreCase) ||
-                                          l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
-                                          l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
-                                          l.Contains("[SMB:", StringComparison.OrdinalIgnoreCase)),
-            "Security" => filtered.Where(l => l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
-                                              l.Contains("Blocked", StringComparison.OrdinalIgnoreCase) ||
-                                              l.Contains("Failed", StringComparison.OrdinalIgnoreCase) ||
-                                              l.Contains("Denied", StringComparison.OrdinalIgnoreCase)),
+            "ConnSec" => filtered.Where(l => l.Contains("Incoming SMB connection", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Disconnected client", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("[SMB:", StringComparison.OrdinalIgnoreCase)),
             "File" => filtered.Where(l => l.Contains("[FILE]", StringComparison.OrdinalIgnoreCase)),
-            "ServerConfig" => filtered.Where(l => l.Contains("OpenSMB started", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("OpenSMB server stopped", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("Mounted share", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("Unmounted share", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("Configuration saved", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("restarting SMB", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("Named Pipe", StringComparison.OrdinalIgnoreCase) ||
-                                                  l.Contains("Initial SMB start", StringComparison.OrdinalIgnoreCase)),
+            "System" => filtered.Where(l => !l.Contains("[FILE]", StringComparison.OrdinalIgnoreCase) &&
+                                            !l.Contains("Incoming SMB connection", StringComparison.OrdinalIgnoreCase) &&
+                                            !l.Contains("Disconnected client", StringComparison.OrdinalIgnoreCase) &&
+                                            !l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase)),
             _ => filtered
         };
 
@@ -1295,11 +1576,24 @@ public partial class MainWindow : Window
             filtered = filtered.Where(l => l.Contains(search, StringComparison.OrdinalIgnoreCase));
         }
 
-        var result = filtered.ToList();
-        LogsTextBox.Text = result.Count == 0
-            ? "(No matching activity log entries.)"
-            : string.Join(Environment.NewLine, result);
-        LogsTextBox.ScrollToEnd();
+        var resultText = string.Join(Environment.NewLine, filtered);
+        if (string.IsNullOrEmpty(resultText))
+        {
+            resultText = "(No matching activity log entries.)";
+        }
+
+        if (string.Equals(_lastRenderedLogs, resultText, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        bool nearBottom = LogsTextBox.VerticalOffset + LogsTextBox.ViewportHeight >= LogsTextBox.ExtentHeight - 24;
+        _lastRenderedLogs = resultText;
+        LogsTextBox.Text = resultText;
+        if (nearBottom)
+        {
+            LogsTextBox.ScrollToEnd();
+        }
     }
 
     private static string FormatBytes(long bytes)
@@ -1317,6 +1611,19 @@ public partial class MainWindow : Window
 
     private static string FormatRate(double bytesPerSec) => $"{FormatBytes((long)bytesPerSec)}/s";
 
+    private static void EnsureDefaultWindowsStartupPreference()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RegistryPrefsPath);
+            if (key.GetValue(StartupConfiguredValueName) is null)
+            {
+                SetWindowsStartupEnabled(true);
+            }
+        }
+        catch { }
+    }
+
     private static bool IsWindowsStartupEnabled()
     {
         try
@@ -1326,7 +1633,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            return false;
+            return true;
         }
     }
 
@@ -1334,28 +1641,33 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(RegistryRunPath);
+            using var prefsKey = Registry.CurrentUser.CreateSubKey(RegistryPrefsPath);
+            prefsKey.SetValue(StartupConfiguredValueName, 1, RegistryValueKind.DWord);
+
+            using var runKey = Registry.CurrentUser.CreateSubKey(RegistryRunPath);
             if (enabled && !string.IsNullOrEmpty(Environment.ProcessPath))
             {
-                key.SetValue(RunValueName, $"\"{Environment.ProcessPath}\" --minimized");
+                runKey.SetValue(RunValueName, $"\"{Environment.ProcessPath}\" --minimized");
             }
             else
             {
-                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+                runKey.DeleteValue(RunValueName, throwOnMissingValue: false);
             }
         }
         catch { }
     }
 
     // --- Activity Logs ---
-    private async void RefreshLogsBtn_Click(object sender, RoutedEventArgs e) => await RefreshLogsAsync();
-
     private async Task RefreshLogsAsync()
     {
         var (ok, lines, msg) = await _pipe.GetLogsAsync();
         if (!ok)
         {
-            LogsTextBox.Text = msg;
+            if (_lastRenderedLogs != msg)
+            {
+                _lastRenderedLogs = msg;
+                LogsTextBox.Text = msg;
+            }
             return;
         }
 
@@ -1463,7 +1775,7 @@ public partial class MainWindow : Window
 
             _pendingUpdate = result;
             NavAboutLabel.Text = "About (Update Ready)";
-            UpdateStatusText.Text = $"A new version ({result.LatestVersion}) is available! You are currently running {result.CurrentVersion}.";
+            UpdateStatusText.Text = $"A new version ({result.LatestVersion}) is available! Current: {result.CurrentVersion} — {FormatPackageSummary(result)}.";
             InstallUpdateBtn.Visibility = string.IsNullOrWhiteSpace(result.InstallerUrl)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -1644,6 +1956,7 @@ public partial class MainWindow : Window
 
     private void OpenGitHubRepoBtn_Click(object sender, RoutedEventArgs e) => OpenExternalUrl(GitHubRepoUrl);
     private void OpenGitHubReleasesBtn_Click(object sender, RoutedEventArgs e) => OpenExternalUrl(GitHubReleasesUrl);
+    private void OpenGitHubIssuesBtn_Click(object sender, RoutedEventArgs e) => OpenExternalUrl(GitHubIssuesUrl);
     private void OpenCreatorProfileBtn_Click(object sender, RoutedEventArgs e) => OpenExternalUrl(CreatorProfileUrl);
 
     private static async void OpenExternalUrl(string url)

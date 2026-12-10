@@ -2,6 +2,22 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.4.7] - 2026-12-10
+
+### Added
+- **Encrypted Config Backup & Restore:** Export and restore password-protected `.opensmb` backups using PBKDF2-SHA256 + AES-256-GCM for easy PC migration.
+- **Bandwidth Throttling (MB/s Limits):** Live-configurable `Max Read Speed` and `Max Write Speed` limits in Server Settings.
+- **Disconnect & Block IP:** One-click button in Sessions to disconnect a client and add its IP to the live blocklist.
+- **Dashboard Share Selector:** Pick any shared folder directly in Quick Connect to preview and copy its exact UNC path and `net use` command.
+- **Column Header Sorting:** Click any column header in Sessions, Shared Folders, or Users & Access to sort ascending/descending.
+- **Improved About Page:** Redesigned hero card, system summary, runtime detection status, and direct GitHub issue/community links.
+
+### Changed & Fixed
+- **Stale Share ACL Cleanup:** Deleting a user now automatically removes that username from all share `ReadOnlyUsers` and `ReadWriteUsers` lists (enforced in both UI and `ConfigStore`).
+- **Streamlined Auto-Refreshing Activity Logs:** Simplified log filters to 5 complete categories (`All Events`, `Errors & Warnings`, `Connections & Security`, `File Activity`, `Server & System`) and enabled 2-second live auto-refresh (removed manual `Refresh Logs` button).
+- **Exact Port 445 Button States:** `Use OpenSMB on Port 445` is enabled only when Windows occupies Port 445; `Restore Built-in Windows Sharing` is enabled only when Windows is not occupying Port 445.
+- **Default Tray Autostart:** `Start OpenSMB minimized in System Tray when Windows starts` is now enabled by default on fresh setups.
+
 ## [v1.4.6] - 2026-12-10
 
 ### Added

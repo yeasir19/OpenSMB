@@ -45,6 +45,7 @@ public sealed class OpenSmbServerEngine : IDisposable
         _port445Manager = port445Manager;
         _logger = logger;
         _currentConfig = _configStore.LoadOrCreateDefault();
+        _transferStats.UpdateLimits(_currentConfig.Server.MaxReadMbPerSec, _currentConfig.Server.MaxWriteMbPerSec);
     }
 
     public bool IsRunning
@@ -78,6 +79,7 @@ public sealed class OpenSmbServerEngine : IDisposable
 
             _currentConfig = _configStore.LoadOrCreateDefault();
             var settings = _currentConfig.Server;
+            _transferStats.UpdateLimits(settings.MaxReadMbPerSec, settings.MaxWriteMbPerSec);
 
             if (!_currentConfig.Users.Any(u => u.IsEnabled && !string.IsNullOrEmpty(u.Password)))
             {
@@ -227,6 +229,7 @@ public sealed class OpenSmbServerEngine : IDisposable
             var previousServer = _currentConfig.Server;
             var saved = _configStore.Save(updatedConfig);
             _currentConfig = saved;
+            _transferStats.UpdateLimits(saved.Server.MaxReadMbPerSec, saved.Server.MaxWriteMbPerSec);
 
             if (!_isRunning || _server is null || _activeShares is null)
             {
@@ -259,6 +262,42 @@ public sealed class OpenSmbServerEngine : IDisposable
             _lastError = string.Empty;
             _logger.LogInformation("Configuration saved and applied live without restarting SMB server.");
             return (true, "Saved and applied live (no restart needed).");
+        }
+    }
+
+    public (bool Success, string Message, string BackupJson) ExportEncryptedBackup(string passphrase)
+    {
+        lock (_sync)
+        {
+            try
+            {
+                var current = _configStore.LoadOrCreateDefault();
+                var json = ConfigBackupService.ExportToJson(current, passphrase);
+                _logger.LogInformation("Exported encrypted configuration backup.");
+                return (true, "Encrypted backup created.", json);
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message, string.Empty);
+            }
+        }
+    }
+
+    public (bool Success, string Message) ImportEncryptedBackup(string backupJson, string passphrase)
+    {
+        try
+        {
+            var restored = ConfigBackupService.ImportFromJson(backupJson, passphrase);
+            var result = SaveConfigAndReload(restored);
+            if (result.Success)
+            {
+                _logger.LogInformation("Restored configuration from encrypted backup.");
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
         }
     }
 
