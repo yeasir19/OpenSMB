@@ -26,7 +26,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.4.5";
+    private const string AppVersion = "v1.4.6";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string CreatorProfileUrl = "https://github.com/yeasir19";
@@ -1488,8 +1488,9 @@ public partial class MainWindow : Window
 
     private void ShowUpdateAvailablePopup(UpdateCheckResult result)
     {
+        var pkgLabel = FormatPackageSummary(result);
         UpdatePopupVersionBadge.Text = result.LatestVersion;
-        UpdatePopupMessageText.Text = $"OpenSMB {result.LatestVersion} is available (you are running {result.CurrentVersion}). You can update now or skip this version and continue using OpenSMB.";
+        UpdatePopupMessageText.Text = $"OpenSMB {result.LatestVersion} is available (current: {result.CurrentVersion}). Package: {pkgLabel}. You can update now or skip this version.";
         UpdatePopupNotesText.Text = string.IsNullOrWhiteSpace(result.ReleaseNotes)
             ? "Includes stability, security, and feature improvements."
             : result.ReleaseNotes.Trim();
@@ -1497,6 +1498,14 @@ public partial class MainWindow : Window
         UpdatePopupProgressBar.Visibility = Visibility.Collapsed;
         UpdatePopupProgressBar.Value = 0;
         UpdateOverlay.Visibility = Visibility.Visible;
+    }
+
+    private static string FormatPackageSummary(UpdateCheckResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.InstallerFileName)) return "Installer";
+        var kind = result.IsSlimPackage ? "Slim" : "Standalone";
+        var sizePart = result.InstallerSizeBytes > 0 ? $", {FormatBytes(result.InstallerSizeBytes)}" : string.Empty;
+        return $"{result.InstallerFileName} ({kind}{sizePart})";
     }
 
     private void UpdateSkipBtn_Click(object sender, RoutedEventArgs e)
@@ -1533,10 +1542,11 @@ public partial class MainWindow : Window
             if (result.IsUpdateAvailable)
             {
                 NavAboutLabel.Text = "About (Update Ready)";
+                var pkgLabel = FormatPackageSummary(result);
                 var notesPreview = string.IsNullOrWhiteSpace(result.ReleaseNotes)
                     ? string.Empty
                     : $"\n\nRelease Notes:\n{result.ReleaseNotes.Trim()}";
-                UpdateStatusText.Text = $"Update available: {result.LatestVersion} (Current: {result.CurrentVersion}){notesPreview}";
+                UpdateStatusText.Text = $"Update available: {result.LatestVersion} (Current: {result.CurrentVersion}) — {pkgLabel}{notesPreview}";
                 InstallUpdateBtn.Visibility = string.IsNullOrWhiteSpace(result.InstallerUrl)
                     ? Visibility.Collapsed
                     : Visibility.Visible;
@@ -1604,7 +1614,7 @@ public partial class MainWindow : Window
 
             Process.Start(new ProcessStartInfo(installerPath)
             {
-                Arguments = "/SILENT",
+                Arguments = "/SILENT /LAUNCH=1",
                 UseShellExecute = true
             });
 

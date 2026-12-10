@@ -3,7 +3,7 @@
 ; Pass /DSlimBuild to ISCC.exe to build the framework-dependent slim installer (requires .NET 8 Desktop Runtime)
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.4.5"
+#define MyAppVersion "1.4.6"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"
@@ -49,6 +49,11 @@ Name: "freeport445"; Description: "Allow OpenSMB to free TCP Port 445 (disables 
 Name: "installservice"; Description: "Install OpenSMB as an auto-start Windows Background Service"; GroupDescription: "Service Configuration:"; Check: not IsUpgrade
 Name: "desktopicon"; Description: "Create a Desktop shortcut for OpenSMB Dashboard"; GroupDescription: "Shortcuts:"; Check: not IsUpgrade
 
+[InstallDelete]
+; Clean Service and UI folders before copying so switching between Full and Slim never leaves stale runtime DLLs
+Type: filesandordirs; Name: "{app}\Service"
+Type: filesandordirs; Name: "{app}\UI"
+
 [Files]
 Source: "{#ServiceSrcDir}"; DestDir: "{app}\Service"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#UiSrcDir}"; DestDir: "{app}\UI"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -74,8 +79,11 @@ Filename: "sc.exe"; Parameters: "description OpenSMBService ""OpenSMB Unlimited 
 Filename: "sc.exe"; Parameters: "failure OpenSMBService reset= 86400 actions= restart/5000/restart/5000/restart/5000"; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 Filename: "sc.exe"; Parameters: "start OpenSMBService"; StatusMsg: "Starting OpenSMB Service..."; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 
-; Launch Dashboard cleanly with UAC elevation support (shellexec prevents error 740)
+; Interactive finish page launch checkbox
 Filename: "{app}\UI\{#MyAppExeName}"; Description: "Launch OpenSMB Dashboard"; Flags: nowait postinstall skipifsilent shellexec
+
+; Silent in-app updater auto-relaunch (/SILENT /LAUNCH=1)
+Filename: "{app}\UI\{#MyAppExeName}"; Flags: nowait shellexec; Check: ShouldSilentAutoLaunch
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM OpenSMB.UI.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillOpenSMBUI"
@@ -120,6 +128,11 @@ end;
 function ShouldConfigureService(): Boolean;
 begin
   Result := UpgradeMode or WizardIsTaskSelected('installservice');
+end;
+
+function ShouldSilentAutoLaunch(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LAUNCH|0}') = '1');
 end;
 
 function InitializeSetup(): Boolean;

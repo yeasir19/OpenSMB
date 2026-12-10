@@ -16,6 +16,7 @@ public sealed class UpdateCheckResult
     public string? InstallerFileName { get; init; }
     public long InstallerSizeBytes { get; init; }
     public string? Sha256AssetUrl { get; init; }
+    public bool IsSlimPackage { get; init; }
 }
 
 public sealed class GitHubUpdaterService
@@ -27,9 +28,55 @@ public sealed class GitHubUpdaterService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.4.5");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.4.6");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
+    }
+
+    public static bool HasGlobalDotNet8DesktopRuntime()
+    {
+        try
+        {
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var desktopDir = Path.Combine(programFiles, "dotnet", "shared", "Microsoft.WindowsDesktop.App");
+            var netCoreDir = Path.Combine(programFiles, "dotnet", "shared", "Microsoft.NETCore.App");
+
+            bool hasDesktop8 = Directory.Exists(desktopDir) &&
+                               Directory.EnumerateDirectories(desktopDir, "8.*").Any();
+            bool hasCore8 = Directory.Exists(netCoreDir) &&
+                            Directory.EnumerateDirectories(netCoreDir, "8.*").Any();
+
+            return hasDesktop8 && hasCore8;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static (string? Name, string? Url, long Size, string? ShaUrl, bool IsSlim) SelectBestInstaller(
+        IReadOnlyList<(string Name, string Url, long Size)> exeAssets,
+        IReadOnlyDictionary<string, string> shaAssets,
+        bool hasGlobalDotNet8Runtime)
+    {
+        if (exeAssets.Count == 0)
+        {
+            return (null, null, 0, null, false);
+        }
+
+        var slimAsset = exeAssets.FirstOrDefault(x => x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
+        var fullAsset = exeAssets.FirstOrDefault(x => !x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
+
+        var chosen = (hasGlobalDotNet8Runtime && !string.IsNullOrEmpty(slimAsset.Url))
+            ? slimAsset
+            : (!string.IsNullOrEmpty(fullAsset.Url) ? fullAsset : exeAssets[0]);
+
+        string? shaUrl = shaAssets.TryGetValue(chosen.Name + ".sha256", out var exactSha)
+            ? exactSha
+            : shaAssets.Values.FirstOrDefault();
+
+        bool isSlim = chosen.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase);
+        return (chosen.Name, chosen.Url, chosen.Size, shaUrl, isSlim);
     }
 
     public async Task<UpdateCheckResult> CheckForUpdateAsync(string currentVersionText, CancellationToken ct = default)
@@ -45,16 +92,11 @@ public sealed class GitHubUpdaterService
         var htmlUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? string.Empty : string.Empty;
         var notes = root.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString() ?? string.Empty : string.Empty;
 
-        string? installerUrl = null;
-        string? installerName = null;
-        long installerSize = 0;
-        string? shaUrl = null;
+        var exeAssets = new List<(string Name, string Url, long Size)>();
+        var shaAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
         {
-            var exeAssets = new List<(string Name, string Url, long Size)>();
-            var shaAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
             foreach (var asset in assetsEl.EnumerateArray())
             {
                 var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? string.Empty : string.Empty;
@@ -72,29 +114,10 @@ public sealed class GitHubUpdaterService
                     shaAssets[name] = dlUrl;
                 }
             }
-
-            // Prefer full self-contained OpenSMB-Setup.exe over slim variant
-            var chosen = exeAssets.FirstOrDefault(x => !x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
-            if (string.IsNullOrEmpty(chosen.Url) && exeAssets.Count > 0)
-            {
-                chosen = exeAssets[0];
-            }
-
-            if (!string.IsNullOrEmpty(chosen.Url))
-            {
-                installerName = chosen.Name;
-                installerUrl = chosen.Url;
-                installerSize = chosen.Size;
-                if (shaAssets.TryGetValue(chosen.Name + ".sha256", out var exactSha))
-                {
-                    shaUrl = exactSha;
-                }
-                else
-                {
-                    shaUrl = shaAssets.Values.FirstOrDefault();
-                }
-            }
         }
+
+        var (installerName, installerUrl, installerSize, shaUrl, isSlim) =
+            SelectBestInstaller(exeAssets, shaAssets, HasGlobalDotNet8DesktopRuntime());
 
         var currentVer = ParseVersion(currentVersionText);
         var latestVer = ParseVersion(tagName);
@@ -110,7 +133,8 @@ public sealed class GitHubUpdaterService
             InstallerUrl = installerUrl,
             InstallerFileName = installerName,
             InstallerSizeBytes = installerSize,
-            Sha256AssetUrl = shaUrl
+            Sha256AssetUrl = shaUrl,
+            IsSlimPackage = isSlim
         };
     }
 

@@ -2,6 +2,13 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.4.6] - 2026-12-10
+
+### Added
+- **Auto-Relaunch After In-App Update:** In-app updates pass `/SILENT /LAUNCH=1` to `OpenSMB-Setup.exe` so OpenSMB Dashboard reopens automatically when the update finishes.
+- **Smart Slim/Full Update Selection:** Automatically downloads `OpenSMB-Setup-Slim.exe` (~3.2 MB) when global `.NET 8 Desktop Runtime` is detected on the PC, and falls back to standalone `OpenSMB-Setup.exe` (~69.6 MB) when it is not.
+- **Clean Upgrade File Swap:** Added `[InstallDelete]` for `{app}\Service` and `{app}\UI` in `OpenSMB.iss` so switching between Full and Slim builds leaves zero stale runtime DLLs while keeping `%ProgramData%\OpenSMB` intact.
+
 ## [v1.4.5] - 2026-12-10
 
 ### Added
