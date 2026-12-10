@@ -134,11 +134,59 @@ public sealed class CoreSecurityTests : IDisposable
     }
 
     [Fact]
+    public void IpFilterEvaluator_HybridAllowAndBlockRules_BlockTakesPrecedence()
+    {
+        var allowed = new[] { "192.168.1.0/24" };
+        var blocked = new[] { "192.168.1.50" };
+
+        Assert.True(IpFilterEvaluator.IsAllowed(IPAddress.Parse("192.168.1.25"), true, allowed, blocked));
+        Assert.False(IpFilterEvaluator.IsAllowed(IPAddress.Parse("192.168.1.50"), true, allowed, blocked));
+        Assert.False(IpFilterEvaluator.IsAllowed(IPAddress.Parse("10.0.0.10"), true, allowed, blocked));
+        Assert.True(IpFilterEvaluator.IsAllowed(IPAddress.Loopback, true, allowed, blocked));
+
+        // Empty allowed list with blocked entries permits everyone except blocked IPs
+        Assert.True(IpFilterEvaluator.IsAllowed(IPAddress.Parse("10.0.0.10"), true, Array.Empty<string>(), blocked));
+        Assert.False(IpFilterEvaluator.IsAllowed(IPAddress.Parse("192.168.1.50"), true, Array.Empty<string>(), blocked));
+
+        // Disabled filter allows everything
+        Assert.True(IpFilterEvaluator.IsAllowed(IPAddress.Parse("192.168.1.50"), false, allowed, blocked));
+    }
+
+    [Fact]
+    public void ConfigStore_MigratesLegacyIpFilterRulesToHybridModel()
+    {
+        Directory.CreateDirectory(_tempDir);
+        var path = Path.Combine(_tempDir, "legacy-config.json");
+        File.WriteAllText(path, """
+        {
+          "Server": {
+            "IpFilterMode": "AllowList",
+            "IpRules": ["192.168.10.0/24"]
+          }
+        }
+        """);
+
+        var store = new ConfigStore(path);
+        var loaded = store.LoadOrCreateDefault();
+
+        Assert.True(loaded.Server.EnableIpFilter);
+        Assert.Equal(new[] { "192.168.10.0/24" }, loaded.Server.AllowedIpRules);
+        Assert.Empty(loaded.Server.BlockedIpRules);
+    }
+
+    [Fact]
     public void ConfigBackupService_RoundTripsAndRejectsWrongPassphrase()
     {
         var cfg = new AppConfig
         {
-            Server = new ServerSettings { MaxReadMbPerSec = 25, MaxWriteMbPerSec = 10, IpFilterMode = IpFilterModes.AllowList, IpRules = { "192.168.1.0/24" } },
+            Server = new ServerSettings
+            {
+                MaxReadMbPerSec = 25,
+                MaxWriteMbPerSec = 10,
+                EnableIpFilter = true,
+                AllowedIpRules = { "192.168.1.0/24" },
+                BlockedIpRules = { "192.168.1.50" }
+            },
             Users = { new UserConfig { Username = "yeasir", FullName = "Yeasir", Password = "BackupUser!99", IsEnabled = true } },
             Shares = { new ShareConfig { Name = "Work", LocalPath = @"D:\Work", ReadWriteUsers = { "yeasir" } } }
         };
@@ -150,6 +198,9 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.Equal("BackupUser!99", restored.Users[0].Password);
         Assert.Equal(25, restored.Server.MaxReadMbPerSec);
         Assert.Equal(10, restored.Server.MaxWriteMbPerSec);
+        Assert.True(restored.Server.EnableIpFilter);
+        Assert.Contains("192.168.1.0/24", restored.Server.AllowedIpRules);
+        Assert.Contains("192.168.1.50", restored.Server.BlockedIpRules);
         Assert.Equal("Work", restored.Shares[0].Name);
 
         Assert.Throws<UnauthorizedAccessException>(() => ConfigBackupService.ImportFromJson(backupJson, "WrongPass"));

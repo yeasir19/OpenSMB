@@ -7,7 +7,7 @@ namespace OpenSMB.Service.Logging;
 
 public sealed class InMemoryLogBuffer
 {
-    private const int MaxLines = 300;
+    private const int MaxLines = 5000;
     private readonly ConcurrentQueue<string> _lines = new();
 
     public void Add(string line)
@@ -33,6 +33,7 @@ public sealed class RollingFileLoggerProvider : ILoggerProvider
         _buffer = buffer;
         ConfigStore.EnsureSecureDirectory(_logsDirectory);
         PruneOldLogs();
+        LoadExistingLogs();
     }
 
     public ILogger CreateLogger(string categoryName) => new RollingFileLogger(categoryName, this);
@@ -69,6 +70,41 @@ public sealed class RollingFileLoggerProvider : ILoggerProvider
             {
                 // Logging should never crash the service
             }
+        }
+    }
+
+    private void LoadExistingLogs()
+    {
+        try
+        {
+            const int maxHistory = 5000;
+            var recent = new Queue<string>(maxHistory + 1);
+            var files = Directory.EnumerateFiles(_logsDirectory, "opensmb-*.log")
+                .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var file in files)
+            {
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    recent.Enqueue(line);
+                    if (recent.Count > maxHistory)
+                    {
+                        recent.Dequeue();
+                    }
+                }
+            }
+
+            foreach (var line in recent)
+            {
+                _buffer.Add(line);
+            }
+        }
+        catch
+        {
+            // Ignore log pre-load failures on startup
         }
     }
 

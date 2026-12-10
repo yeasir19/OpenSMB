@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -26,7 +27,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.4.7";
+    private const string AppVersion = "v1.5.0";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -81,6 +82,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<UserConfig> _users = new();
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
     private readonly List<EndpointOption> _endpointOptions = new();
+    private const int MaxChartSamples = 600;
+    private readonly List<(double ReadBps, double WriteBps)> _throughputHistory = new(MaxChartSamples);
     private List<string> _rawLogLines = new();
     private string _lastRenderedLogs = string.Empty;
 
@@ -90,6 +93,13 @@ public partial class MainWindow : Window
 
         _currentPage = PageDashboard;
         AboutVersionText.Text = AppVersion;
+        LogsFromDate.SelectedDate = DateTime.Today;
+        LogsToDate.SelectedDate = DateTime.Today;
+        for (int i = 0; i < MaxChartSamples; i++)
+        {
+            _throughputHistory.Add((0, 0));
+        }
+
         EnsureDefaultWindowsStartupPreference();
         UpdateAboutEnvironmentSummary(null);
 
@@ -104,7 +114,7 @@ public partial class MainWindow : Window
         PopulateNetworkOptions();
         InitializeSystemTray();
 
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += async (_, _) =>
         {
             await RefreshStatusAsync();
@@ -570,9 +580,9 @@ public partial class MainWindow : Window
         SelectDoubleComboItem(SettingMaxReadCombo, s.MaxReadMbPerSec);
         SelectDoubleComboItem(SettingMaxWriteCombo, s.MaxWriteMbPerSec);
 
-        IpFilterModeCombo.SelectedValue = string.IsNullOrWhiteSpace(s.IpFilterMode) ? IpFilterModes.Disabled : s.IpFilterMode;
-        if (IpFilterModeCombo.SelectedIndex < 0) IpFilterModeCombo.SelectedIndex = 0;
-        IpRulesBox.Text = string.Join(Environment.NewLine, s.IpRules ?? new List<string>());
+        EnableIpFilterCheck.IsChecked = s.EnableIpFilter;
+        AllowedIpRulesBox.Text = string.Join(Environment.NewLine, s.AllowedIpRules ?? new List<string>());
+        BlockedIpRulesBox.Text = string.Join(Environment.NewLine, s.BlockedIpRules ?? new List<string>());
         SettingStartWithWindowsCheck.IsChecked = IsWindowsStartupEnabled();
     }
 
@@ -598,6 +608,8 @@ public partial class MainWindow : Window
             UseOpenSmbPortBtn.IsEnabled = false;
             RestoreWinSharingBtn.IsEnabled = false;
             UseOpenSmbPortBtn.Content = "Use OpenSMB on Port 445";
+            RecordThroughputSample(0, 0);
+            RenderThroughputChart();
             UpdateAboutEnvironmentSummary(null);
             return;
         }
@@ -632,6 +644,9 @@ public partial class MainWindow : Window
         KpiWriteSpeed.Text = FormatRate(status.WriteBytesPerSec);
         KpiTotalRead.Text = FormatBytes(status.TotalBytesRead);
         KpiTotalWritten.Text = FormatBytes(status.TotalBytesWritten);
+
+        RecordThroughputSample(status.ReadBytesPerSec, status.WriteBytesPerSec);
+        RenderThroughputChart();
 
         var p445 = status.Port445;
         var p445Text = p445.IsPortBusy
@@ -816,8 +831,6 @@ public partial class MainWindow : Window
         await RefreshStatusAsync();
     }
 
-    private async void RefreshSessionsBtn_Click(object sender, RoutedEventArgs e) => await RefreshStatusAsync();
-
     private async void DashCopyDriveCmdBtn_Click(object sender, RoutedEventArgs e)
     {
         var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
@@ -909,18 +922,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        _config.Server.IpRules ??= new List<string>();
-        if (string.Equals(_config.Server.IpFilterMode, IpFilterModes.AllowList, StringComparison.OrdinalIgnoreCase))
+        _config.Server.EnableIpFilter = true;
+        _config.Server.AllowedIpRules ??= new List<string>();
+        _config.Server.BlockedIpRules ??= new List<string>();
+
+        _config.Server.AllowedIpRules.RemoveAll(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase));
+        if (!_config.Server.BlockedIpRules.Any(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase)))
         {
-            _config.Server.IpRules.RemoveAll(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase));
-        }
-        else
-        {
-            _config.Server.IpFilterMode = IpFilterModes.BlockList;
-            if (!_config.Server.IpRules.Any(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase)))
-            {
-                _config.Server.IpRules.Add(clientIp);
-            }
+            _config.Server.BlockedIpRules.Add(clientIp);
         }
 
         await AutoSaveAndApplyAsync();
@@ -1355,19 +1364,21 @@ public partial class MainWindow : Window
         int idleMinutes = ParseComboInt(SettingIdleTimeoutCombo, 0);
         double maxReadMb = ParseComboInt(SettingMaxReadCombo, 0);
         double maxWriteMb = ParseComboInt(SettingMaxWriteCombo, 0);
-        var ipFilterMode = (IpFilterModeCombo.SelectedValue as string)
-            ?? (IpFilterModeCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString()
-            ?? IpFilterModes.Disabled;
+        bool enableIpFilter = EnableIpFilterCheck.IsChecked == true;
 
-        var parsedRules = IpRulesBox.Text
-            .Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var invalidRule = parsedRules.FirstOrDefault(r => !IpFilterEvaluator.IsValidRule(r));
-        if (invalidRule is not null)
+        var parsedAllowed = ParseIpRules(AllowedIpRulesBox.Text);
+        var invalidAllowed = parsedAllowed.FirstOrDefault(r => !IpFilterEvaluator.IsValidRule(r));
+        if (invalidAllowed is not null)
         {
-            await ShowInfoAsync("Invalid IP / Subnet Rule", $"'{invalidRule}' is not a valid IP address or CIDR subnet (example: 192.168.1.0/24).");
+            await ShowInfoAsync("Invalid Allowed IP / Subnet", $"'{invalidAllowed}' in Allowed IPs is not a valid IP address or CIDR subnet (example: 192.168.1.0/24).");
+            return;
+        }
+
+        var parsedBlocked = ParseIpRules(BlockedIpRulesBox.Text);
+        var invalidBlocked = parsedBlocked.FirstOrDefault(r => !IpFilterEvaluator.IsValidRule(r));
+        if (invalidBlocked is not null)
+        {
+            await ShowInfoAsync("Invalid Blocked IP / Subnet", $"'{invalidBlocked}' in Blocked IPs is not a valid IP address or CIDR subnet (example: 192.168.1.50).");
             return;
         }
 
@@ -1395,8 +1406,11 @@ public partial class MainWindow : Window
         _config.Server.IdleTimeoutMinutes = idleMinutes;
         _config.Server.MaxReadMbPerSec = maxReadMb;
         _config.Server.MaxWriteMbPerSec = maxWriteMb;
-        _config.Server.IpFilterMode = ipFilterMode;
-        _config.Server.IpRules = parsedRules;
+        _config.Server.EnableIpFilter = enableIpFilter;
+        _config.Server.AllowedIpRules = parsedAllowed;
+        _config.Server.BlockedIpRules = parsedBlocked;
+        _config.Server.IpFilterMode = enableIpFilter ? IpFilterModes.Hybrid : IpFilterModes.Disabled;
+        _config.Server.IpRules = new List<string>();
 
         SetWindowsStartupEnabled(SettingStartWithWindowsCheck.IsChecked == true);
 
@@ -1404,6 +1418,121 @@ public partial class MainWindow : Window
         {
             await ShowInfoAsync("Server Settings", "Server settings saved.");
         }
+    }
+
+    private static List<string> ParseIpRules(string raw) =>
+        raw.Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+           .Distinct(StringComparer.OrdinalIgnoreCase)
+           .ToList();
+
+    private void FieldTipBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tipText || string.IsNullOrWhiteSpace(tipText))
+            return;
+
+        FieldTipPopupText.Text = tipText;
+        FieldTipPopup.PlacementTarget = btn;
+        FieldTipPopup.IsOpen = false;
+        FieldTipPopup.IsOpen = true;
+    }
+
+    private void RecordThroughputSample(double readBps, double writeBps)
+    {
+        _throughputHistory.Add((Math.Max(0, readBps), Math.Max(0, writeBps)));
+        while (_throughputHistory.Count > MaxChartSamples)
+        {
+            _throughputHistory.RemoveAt(0);
+        }
+    }
+
+    private void ThroughputChartCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderThroughputChart();
+
+    private void RenderThroughputChart()
+    {
+        if (ThroughputChartCanvas is null || _throughputHistory.Count < 2)
+            return;
+
+        double width = ThroughputChartCanvas.ActualWidth;
+        double height = ThroughputChartCanvas.ActualHeight;
+        if (width < 12 || height < 12)
+            return;
+
+        double maxRaw = 0;
+        for (int i = 0; i < _throughputHistory.Count; i++)
+        {
+            var sample = _throughputHistory[i];
+            if (sample.ReadBps > maxRaw) maxRaw = sample.ReadBps;
+            if (sample.WriteBps > maxRaw) maxRaw = sample.WriteBps;
+        }
+
+        double maxScale = NiceThroughputCeiling(maxRaw);
+        ChartYMaxText.Text = FormatRate(maxScale);
+        ChartYMidText.Text = FormatRate(maxScale / 2.0);
+        ChartPeakText.Text = $"Peak: {FormatRate(maxRaw)}";
+
+        var readPoints = new PointCollection(_throughputHistory.Count);
+        var writePoints = new PointCollection(_throughputHistory.Count);
+        var readArea = new PointCollection(_throughputHistory.Count + 2);
+        var writeArea = new PointCollection(_throughputHistory.Count + 2);
+
+        double bottom = height - 2;
+        double plotHeight = Math.Max(1, height - 8);
+        double stepX = width / Math.Max(1, _throughputHistory.Count - 1);
+
+        readArea.Add(new Wpf.Point(0, bottom));
+        writeArea.Add(new Wpf.Point(0, bottom));
+
+        for (int i = 0; i < _throughputHistory.Count; i++)
+        {
+            double x = i * stepX;
+            double readRatio = Math.Min(1.0, Math.Max(0.0, _throughputHistory[i].ReadBps / maxScale));
+            double writeRatio = Math.Min(1.0, Math.Max(0.0, _throughputHistory[i].WriteBps / maxScale));
+
+            double yRead = bottom - (readRatio * plotHeight);
+            double yWrite = bottom - (writeRatio * plotHeight);
+
+            var rPt = new Wpf.Point(x, yRead);
+            var wPt = new Wpf.Point(x, yWrite);
+            readPoints.Add(rPt);
+            writePoints.Add(wPt);
+            readArea.Add(rPt);
+            writeArea.Add(wPt);
+        }
+
+        readArea.Add(new Wpf.Point(width, bottom));
+        writeArea.Add(new Wpf.Point(width, bottom));
+
+        ReadPolyline.Points = readPoints;
+        WritePolyline.Points = writePoints;
+        ReadAreaPolygon.Points = readArea;
+        WriteAreaPolygon.Points = writeArea;
+    }
+
+    private static double NiceThroughputCeiling(double rawBytesPerSec)
+    {
+        if (rawBytesPerSec <= 1024 * 64) return 64 * 1024; // 64 KB/s minimum floor
+        double padded = rawBytesPerSec * 1.15;
+        double unit = 1024;
+        while (padded / unit >= 1000 && unit < 1024d * 1024 * 1024)
+        {
+            unit *= 1024;
+        }
+
+        double normalized = padded / unit;
+        double niceFactor = normalized switch
+        {
+            <= 1 => 1,
+            <= 2 => 2,
+            <= 5 => 5,
+            <= 10 => 10,
+            <= 25 => 25,
+            <= 50 => 50,
+            <= 100 => 100,
+            <= 250 => 250,
+            <= 500 => 500,
+            _ => 1000
+        };
+        return niceFactor * unit;
     }
 
     private static int ParseComboInt(System.Windows.Controls.ComboBox combo, int fallback)
@@ -1543,14 +1672,122 @@ public partial class MainWindow : Window
 
     private void LogsFilter_Changed(object sender, EventArgs e) => ApplyLogsFilter();
 
+    private void LogsTimeCombo_SelectionChanged(object sender, EventArgs e)
+    {
+        if (CustomLogTimeBar is null) return;
+        var timeTag = (LogsTimeCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "All";
+        CustomLogTimeBar.Visibility = string.Equals(timeTag, "Custom", StringComparison.Ordinal)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ApplyLogsFilter();
+    }
+
+    private async void ApplyCustomLogTimeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetCustomLogRange(out _, out _, out var error))
+        {
+            await ShowInfoAsync("Invalid Time Range", error);
+            return;
+        }
+        ApplyLogsFilter();
+    }
+
+    private bool TryGetCustomLogRange(out DateTime fromLocal, out DateTime toLocal, out string error)
+    {
+        var fromDate = LogsFromDate?.SelectedDate ?? DateTime.Today;
+        var toDate = LogsToDate?.SelectedDate ?? DateTime.Today;
+
+        if (!TryParseTimeInput(LogsFromTimeBox?.Text, out var fromTime))
+        {
+            fromLocal = default;
+            toLocal = default;
+            error = "Start time must be in 24-hour HH:mm format (for example 09:30).";
+            return false;
+        }
+
+        if (!TryParseTimeInput(LogsToTimeBox?.Text, out var toTime))
+        {
+            fromLocal = default;
+            toLocal = default;
+            error = "End time must be in 24-hour HH:mm format (for example 23:59).";
+            return false;
+        }
+
+        fromLocal = fromDate.Date + fromTime;
+        toLocal = toDate.Date + toTime;
+        if (LogsToTimeBox?.Text.Trim().Count(c => c == ':') == 1)
+        {
+            toLocal = toLocal.AddSeconds(59);
+        }
+
+        if (toLocal < fromLocal)
+        {
+            error = "End date/time must be after start date/time.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool TryParseTimeInput(string? raw, out TimeSpan result)
+    {
+        result = TimeSpan.Zero;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        return TimeSpan.TryParseExact(
+            raw.Trim(),
+            new[] { @"h\:mm", @"hh\:mm", @"h\:mm\:ss", @"hh\:mm\:ss" },
+            CultureInfo.InvariantCulture,
+            out result);
+    }
+
+    private static bool TryExtractLogTimestamp(string line, out DateTime timestamp)
+    {
+        timestamp = default;
+        if (line.Length < 21 || line[0] != '[' || line[20] != ']')
+            return false;
+        return DateTime.TryParseExact(
+            line.AsSpan(1, 19),
+            "yyyy-MM-dd HH:mm:ss",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out timestamp);
+    }
+
     private void ApplyLogsFilter()
     {
         if (LogsTextBox is null) return;
 
         var search = LogsSearchBox?.Text.Trim() ?? string.Empty;
         var filterTag = (LogsFilterCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "All";
+        var timeTag = (LogsTimeCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "All";
 
         IEnumerable<string> filtered = _rawLogLines;
+
+        if (!string.Equals(timeTag, "All", StringComparison.Ordinal))
+        {
+            DateTime now = DateTime.Now;
+            DateTime? rangeStart = timeTag switch
+            {
+                "15m" => now.AddMinutes(-15),
+                "1h" => now.AddHours(-1),
+                "24h" => now.AddHours(-24),
+                "7d" => now.AddDays(-7),
+                _ => null
+            };
+
+            if (string.Equals(timeTag, "Custom", StringComparison.Ordinal))
+            {
+                if (TryGetCustomLogRange(out var customFrom, out var customTo, out _))
+                {
+                    filtered = filtered.Where(l => TryExtractLogTimestamp(l, out var ts) && ts >= customFrom && ts <= customTo);
+                }
+            }
+            else if (rangeStart is DateTime cutoff)
+            {
+                filtered = filtered.Where(l => TryExtractLogTimestamp(l, out var ts) && ts >= cutoff);
+            }
+        }
 
         filtered = filterTag switch
         {

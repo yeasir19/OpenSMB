@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenSMB.Core.Models;
 using OpenSMB.Core.Security;
 using OpenSMB.Service.Engine;
+using OpenSMB.Service.Logging;
 using SMBLibrary;
 using SMBLibrary.Win32;
 using Xunit;
@@ -129,5 +131,25 @@ public sealed class ServiceEngineTests : IDisposable
         stats.UpdateLimits(0, 0);
         stats.AddRead(4096);
         Assert.Equal(5120, stats.TotalBytesRead);
+    }
+
+    [Fact]
+    public void RollingFileLoggerProvider_ReloadsPersistedLogsAcrossRestarts()
+    {
+        var store = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var firstBuffer = new InMemoryLogBuffer();
+
+        using (var provider1 = new RollingFileLoggerProvider(store, firstBuffer))
+        {
+            var logger = provider1.CreateLogger("RestartTest");
+            logger.LogInformation("Persistent entry before service restart");
+        }
+
+        // Simulate service restart / update with a fresh buffer
+        var restartedBuffer = new InMemoryLogBuffer();
+        using var provider2 = new RollingFileLoggerProvider(store, restartedBuffer);
+        var restoredLines = restartedBuffer.GetRecentLines();
+
+        Assert.Contains(restoredLines, l => l.Contains("Persistent entry before service restart", StringComparison.Ordinal));
     }
 }

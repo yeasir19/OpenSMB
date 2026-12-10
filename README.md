@@ -49,10 +49,10 @@ Get-FileHash .\OpenSMB-Setup.exe -Algorithm SHA256
 ## Key Features
 
 - **Secure by Default:** No hardcoded default passwords or open shares. First-run setup creates your first user; passwords are encrypted at rest with Windows **DPAPI (`LocalMachine`)** inside `%ProgramData%\OpenSMB\config.json` with strict `SYSTEM` + `Administrators` NTFS permissions.
-- **IP Access Control:** Allowlist or Blocklist by single IP or CIDR subnet (e.g., `192.168.1.0/24`) applied live without restarting.
+- **IP Access Control (Allow + Block Together):** Combine Allowed and Blocked IP/CIDR rules simultaneously (e.g., allow `192.168.1.0/24` while blocking `192.168.1.50`), applied live without restarting.
 - **Per-User Folder Permissions:** Grant View-Only (`Read-Only`), Full Access (`Read & Write`), or per-user permissions on every shared folder.
 - **Zero-Reload Live Updates:** Adding/editing users, shared folders, and IP filters applies immediately without disconnecting active clients.
-- **Live Throughput & Session Inspector:** Monitor real-time Read/Write speeds, Total Sent/Received bytes, connected devices, open file handles (`Read`/`Write` mode + duration), idle disconnect timeout, and disconnect clients on demand.
+- **Live Throughput Graph & Session Inspector:** Monitor real-time Read/Write speeds with a 10-minute live graph, Total Sent/Received bytes, persistent activity logs with custom time-range filtering, connected devices, open file handles (`Read`/`Write` mode + duration), idle disconnect timeout, and disconnect/block clients on demand.
 - **Activity Logs & Report Export:** Daily rotating logs under `%ProgramData%\OpenSMB\logs\` with keyword/category filters and 1-click password-free ZIP report export.
 - **In-App GitHub Updater & System Tray:** Startup update check (with Skip / Remind Later / One-Click Update + SHA-256 verification) and optional start minimized to System Tray.
 

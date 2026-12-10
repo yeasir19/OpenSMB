@@ -126,12 +126,16 @@ public sealed class OpenSmbServerEngine : IDisposable
                 _server.ConnectionRequested += (_, args) =>
                 {
                     var snapshot = _currentConfig.Server;
-                    bool allowed = IpFilterEvaluator.IsAllowed(args.IPEndPoint.Address, snapshot.IpFilterMode, snapshot.IpRules);
+                    bool allowed = IpFilterEvaluator.IsAllowed(
+                        args.IPEndPoint.Address,
+                        snapshot.EnableIpFilter,
+                        snapshot.AllowedIpRules,
+                        snapshot.BlockedIpRules);
                     args.Accept = allowed;
 
                     if (!allowed)
                     {
-                        _logger.LogWarning("[SECURITY] Blocked SMB connection from {RemoteEndPoint} (IP Filter: {Mode})", args.IPEndPoint, snapshot.IpFilterMode);
+                        _logger.LogWarning("[SECURITY] Blocked SMB connection from {RemoteEndPoint} (IP Access Control)", args.IPEndPoint);
                     }
                     else
                     {

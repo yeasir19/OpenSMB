@@ -18,8 +18,14 @@ public sealed class ServerSettings
     public bool EnableSmb3 { get; set; } = true;
     public bool AutoFreePort445 { get; set; } = false;
     public int IdleTimeoutMinutes { get; set; } = 0;
+    public bool EnableIpFilter { get; set; } = false;
+    public List<string> AllowedIpRules { get; set; } = new();
+    public List<string> BlockedIpRules { get; set; } = new();
+
+    // Legacy v1.4 properties retained for seamless migration
     public string IpFilterMode { get; set; } = "Disabled";
     public List<string> IpRules { get; set; } = new();
+
     public double MaxReadMbPerSec { get; set; } = 0;
     public double MaxWriteMbPerSec { get; set; } = 0;
 }

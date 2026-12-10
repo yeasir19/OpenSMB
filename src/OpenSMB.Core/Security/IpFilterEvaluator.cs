@@ -8,17 +8,18 @@ public static class IpFilterModes
     public const string Disabled = "Disabled";
     public const string AllowList = "AllowList";
     public const string BlockList = "BlockList";
+    public const string Hybrid = "Hybrid";
 }
 
 /// <summary>
-/// Evaluates IPv4/IPv6 client addresses against single-IP or CIDR subnet rules.
+/// Evaluates IPv4/IPv6 client addresses against single-IP or CIDR subnet allow and block rules.
+/// Block rules always take precedence over allow rules.
 /// </summary>
 public static class IpFilterEvaluator
 {
-    public static bool IsAllowed(IPAddress? address, string mode, IEnumerable<string>? rules)
+    public static bool IsAllowed(IPAddress? address, bool enableIpFilter, IEnumerable<string>? allowedRules, IEnumerable<string>? blockedRules)
     {
-        if (string.Equals(mode, IpFilterModes.Disabled, StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(mode))
+        if (!enableIpFilter)
         {
             return true;
         }
@@ -35,25 +36,47 @@ public static class IpFilterEvaluator
             return true;
         }
 
-        var ruleList = rules?
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => r.Trim())
-            .ToList() ?? new List<string>();
-
-        bool matched = ruleList.Any(rule => MatchesRule(normalizedAddr, rule));
-
-        if (string.Equals(mode, IpFilterModes.AllowList, StringComparison.OrdinalIgnoreCase))
+        var blocked = NormalizeRules(blockedRules);
+        if (blocked.Any(rule => MatchesRule(normalizedAddr, rule)))
         {
-            return matched;
+            return false;
         }
 
-        if (string.Equals(mode, IpFilterModes.BlockList, StringComparison.OrdinalIgnoreCase))
+        var allowed = NormalizeRules(allowedRules);
+        if (allowed.Count > 0)
         {
-            return !matched;
+            return allowed.Any(rule => MatchesRule(normalizedAddr, rule));
         }
 
         return true;
     }
+
+    public static bool IsAllowed(IPAddress? address, string mode, IEnumerable<string>? rules)
+    {
+        if (string.Equals(mode, IpFilterModes.Disabled, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(mode))
+        {
+            return true;
+        }
+
+        if (string.Equals(mode, IpFilterModes.AllowList, StringComparison.OrdinalIgnoreCase))
+        {
+            return IsAllowed(address, enableIpFilter: true, allowedRules: rules, blockedRules: null);
+        }
+
+        if (string.Equals(mode, IpFilterModes.BlockList, StringComparison.OrdinalIgnoreCase))
+        {
+            return IsAllowed(address, enableIpFilter: true, allowedRules: null, blockedRules: rules);
+        }
+
+        return true;
+    }
+
+    private static List<string> NormalizeRules(IEnumerable<string>? rules) =>
+        rules?
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => r.Trim())
+            .ToList() ?? new List<string>();
 
     public static bool IsValidRule(string? rule)
     {

@@ -57,9 +57,29 @@ public sealed class ConfigStore
             var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? CreateDefaultConfig();
             config.Server ??= new ServerSettings();
             config.Server.IpRules ??= new List<string>();
+            config.Server.AllowedIpRules ??= new List<string>();
+            config.Server.BlockedIpRules ??= new List<string>();
+
+            // Migrate legacy v1.4 single-mode IpFilterMode + IpRules into hybrid Allowed/Blocked lists
+            bool hasLegacyRules = config.Server.IpRules.Count > 0 &&
+                                  config.Server.AllowedIpRules.Count == 0 &&
+                                  config.Server.BlockedIpRules.Count == 0;
+            if (hasLegacyRules && !string.Equals(config.Server.IpFilterMode, IpFilterModes.Disabled, StringComparison.OrdinalIgnoreCase))
+            {
+                config.Server.EnableIpFilter = true;
+                if (string.Equals(config.Server.IpFilterMode, IpFilterModes.AllowList, StringComparison.OrdinalIgnoreCase))
+                {
+                    config.Server.AllowedIpRules = new List<string>(config.Server.IpRules);
+                }
+                else if (string.Equals(config.Server.IpFilterMode, IpFilterModes.BlockList, StringComparison.OrdinalIgnoreCase))
+                {
+                    config.Server.BlockedIpRules = new List<string>(config.Server.IpRules);
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(config.Server.IpFilterMode))
             {
-                config.Server.IpFilterMode = IpFilterModes.Disabled;
+                config.Server.IpFilterMode = config.Server.EnableIpFilter ? IpFilterModes.Hybrid : IpFilterModes.Disabled;
             }
             config.Users ??= new List<UserConfig>();
             config.Shares ??= new List<ShareConfig>();
@@ -129,14 +149,11 @@ public sealed class ConfigStore
                     EnableSmb3 = incomingConfig.Server?.EnableSmb3 ?? true,
                     AutoFreePort445 = incomingConfig.Server?.AutoFreePort445 ?? false,
                     IdleTimeoutMinutes = Math.Max(0, incomingConfig.Server?.IdleTimeoutMinutes ?? 0),
-                    IpFilterMode = string.IsNullOrWhiteSpace(incomingConfig.Server?.IpFilterMode)
-                        ? IpFilterModes.Disabled
-                        : incomingConfig.Server.IpFilterMode.Trim(),
-                    IpRules = (incomingConfig.Server?.IpRules ?? new List<string>())
-                        .Where(r => !string.IsNullOrWhiteSpace(r))
-                        .Select(r => r.Trim())
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList(),
+                    EnableIpFilter = incomingConfig.Server?.EnableIpFilter ?? false,
+                    AllowedIpRules = CleanRuleList(incomingConfig.Server?.AllowedIpRules),
+                    BlockedIpRules = CleanRuleList(incomingConfig.Server?.BlockedIpRules),
+                    IpFilterMode = (incomingConfig.Server?.EnableIpFilter ?? false) ? IpFilterModes.Hybrid : IpFilterModes.Disabled,
+                    IpRules = new List<string>(),
                     MaxReadMbPerSec = Math.Max(0, incomingConfig.Server?.MaxReadMbPerSec ?? 0),
                     MaxWriteMbPerSec = Math.Max(0, incomingConfig.Server?.MaxWriteMbPerSec ?? 0)
                 },
@@ -233,6 +250,9 @@ public sealed class ConfigStore
                 EnableSmb3 = source.Server.EnableSmb3,
                 AutoFreePort445 = source.Server.AutoFreePort445,
                 IdleTimeoutMinutes = source.Server.IdleTimeoutMinutes,
+                EnableIpFilter = source.Server.EnableIpFilter,
+                AllowedIpRules = new List<string>(source.Server.AllowedIpRules ?? new List<string>()),
+                BlockedIpRules = new List<string>(source.Server.BlockedIpRules ?? new List<string>()),
                 IpFilterMode = source.Server.IpFilterMode,
                 IpRules = new List<string>(source.Server.IpRules ?? new List<string>()),
                 MaxReadMbPerSec = source.Server.MaxReadMbPerSec,
@@ -259,6 +279,13 @@ public sealed class ConfigStore
             }).ToList()
         };
     }
+
+    private static List<string> CleanRuleList(IEnumerable<string>? rules) =>
+        (rules ?? Enumerable.Empty<string>())
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => r.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     private Dictionary<string, string> LoadExistingProtectedMap()
     {

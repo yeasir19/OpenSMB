@@ -2,6 +2,19 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.5.0] - 2026-12-11
+
+### Added
+- **Live 10-Minute Disk Throughput Graph:** Added a real-time Read & Write speed chart on the Dashboard plotting the last 10 minutes at 1-second resolution with gradient fills and dynamic scaling.
+- **Persistent Activity Logs Across Restarts & Updates:** `RollingFileLoggerProvider` now restores prior entries from `%ProgramData%\OpenSMB\logs\opensmb-*.log` into the 5,000-line live buffer at startup so log history stays visible after restarts or updates.
+- **Log Time Range Filtering (Preset & Custom):** Filter Activity Logs by `All Recorded`, `Last 15 Minutes`, `Last 1 Hour`, `Last 24 Hours`, `Last 7 Days`, or a `Custom Range...` with From/To date and `HH:mm` time pickers.
+- **Hybrid IP Access Control (Allow + Block Together):** Configure Allowed IPs/Subnets and Blocked IPs/Subnets simultaneously (e.g., allow `192.168.1.0/24` while blocking `192.168.1.50`), with block rules always taking priority and automatic migration from v1.4 rules.
+
+### Changed & Fixed
+- **1-Second Realtime Sessions:** Tightened live polling to 1 second so connected devices refresh automatically and removed the redundant `Refresh` button from Sessions.
+- **No-Clip Sessions Grid Sizing:** Updated minimum window width (`980px`), sidebar width (`240px`), and proportional column sizing so `Connected (UTC)` and `Open Files` remain visible even at minimum window size.
+- **Unified Rounded Input Fields & Compact Settings:** Applied `CornerRadius="8"` styling across `TextBox`, `PasswordBox`, `ComboBox`, and `DatePicker`, tightened field spacing, and moved wide side-column field hints into compact hover/click `?` info buttons with dark popovers.
+
 ## [v1.4.7] - 2026-12-10
 
 ### Added
