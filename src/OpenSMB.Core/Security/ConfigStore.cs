@@ -56,6 +56,11 @@ public sealed class ConfigStore
             var json = File.ReadAllText(ConfigFilePath);
             var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? CreateDefaultConfig();
             config.Server ??= new ServerSettings();
+            config.Server.IpRules ??= new List<string>();
+            if (string.IsNullOrWhiteSpace(config.Server.IpFilterMode))
+            {
+                config.Server.IpFilterMode = IpFilterModes.Disabled;
+            }
             config.Users ??= new List<UserConfig>();
             config.Shares ??= new List<ShareConfig>();
             config.Server.Port = FixedSmbPort;
@@ -122,7 +127,16 @@ public sealed class ConfigStore
                     EnableSmb1 = incomingConfig.Server?.EnableSmb1 ?? false,
                     EnableSmb2 = incomingConfig.Server?.EnableSmb2 ?? true,
                     EnableSmb3 = incomingConfig.Server?.EnableSmb3 ?? true,
-                    AutoFreePort445 = incomingConfig.Server?.AutoFreePort445 ?? false
+                    AutoFreePort445 = incomingConfig.Server?.AutoFreePort445 ?? false,
+                    IdleTimeoutMinutes = Math.Max(0, incomingConfig.Server?.IdleTimeoutMinutes ?? 0),
+                    IpFilterMode = string.IsNullOrWhiteSpace(incomingConfig.Server?.IpFilterMode)
+                        ? IpFilterModes.Disabled
+                        : incomingConfig.Server.IpFilterMode.Trim(),
+                    IpRules = (incomingConfig.Server?.IpRules ?? new List<string>())
+                        .Where(r => !string.IsNullOrWhiteSpace(r))
+                        .Select(r => r.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList()
                 },
                 Users = new List<UserConfig>(),
                 Shares = new List<ShareConfig>()
@@ -203,7 +217,10 @@ public sealed class ConfigStore
                 EnableSmb1 = source.Server.EnableSmb1,
                 EnableSmb2 = source.Server.EnableSmb2,
                 EnableSmb3 = source.Server.EnableSmb3,
-                AutoFreePort445 = source.Server.AutoFreePort445
+                AutoFreePort445 = source.Server.AutoFreePort445,
+                IdleTimeoutMinutes = source.Server.IdleTimeoutMinutes,
+                IpFilterMode = source.Server.IpFilterMode,
+                IpRules = new List<string>(source.Server.IpRules ?? new List<string>())
             },
             Users = source.Users.Select(u => new UserConfig
             {
@@ -311,6 +328,21 @@ public sealed class ConfigStore
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                 PropagationFlags.None,
                 AccessControlType.Allow));
+
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            if (!principal.IsInRole(WindowsBuiltInRole.Administrator) &&
+                identity.User is not null &&
+                !identity.IsSystem)
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity.User,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+            }
+
             dirInfo.SetAccessControl(security);
         }
         catch
@@ -330,6 +362,16 @@ public sealed class ConfigStore
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
             security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            if (!principal.IsInRole(WindowsBuiltInRole.Administrator) &&
+                identity.User is not null &&
+                !identity.IsSystem)
+            {
+                security.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.FullControl, AccessControlType.Allow));
+            }
+
             fileInfo.SetAccessControl(security);
         }
         catch

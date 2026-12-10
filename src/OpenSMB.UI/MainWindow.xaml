@@ -32,7 +32,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
                             <Border Background="#1E3A8A" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v1.3" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                <TextBlock Text="v1.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Local Network File Sharing" FontSize="11" Foreground="{StaticResource TextMuted}"/>
@@ -184,6 +184,34 @@
                         </Border>
                     </UniformGrid>
 
+                    <!-- Live Transfer Throughput Strip -->
+                    <UniformGrid Columns="4" Margin="0,0,0,14">
+                        <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" Margin="0,0,12,0" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="READ SPEED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                <TextBlock x:Name="KpiReadSpeed" Text="0 KB/s" FontSize="20" FontWeight="Bold" Foreground="#34D399" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" Margin="0,0,12,0" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="WRITE SPEED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                <TextBlock x:Name="KpiWriteSpeed" Text="0 KB/s" FontSize="20" FontWeight="Bold" Foreground="#38BDF8" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" Margin="0,0,12,0" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="TOTAL SENT" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                <TextBlock x:Name="KpiTotalRead" Text="0 B" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="TOTAL RECEIVED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                <TextBlock x:Name="KpiTotalWritten" Text="0 B" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+
                     <!-- Quick Connect Banner -->
                     <Border Background="#162032" CornerRadius="10" Padding="14,12" Margin="0,0,0,14" BorderBrush="#1E3A8A" BorderThickness="1">
                         <Grid>
@@ -281,16 +309,19 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Margin="0,0,0,16">
+                <Grid Grid.Row="0" Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="220"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
                         <TextBlock Text="Shared Folders" FontSize="24" FontWeight="Bold" Foreground="White"/>
                         <TextBlock Text="Choose folders on this PC to share on your local network (double-click any folder to edit permissions)" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <Button Grid.Column="1" Content="+ Add Share (Advanced)..." Click="AddShareModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="SharesSearchBox" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0"
+                             ToolTip="Search folders by name or path" TextChanged="SharesSearchBox_TextChanged"/>
+                    <Button Grid.Column="2" Content="+ Add Share (Advanced)..." Click="AddShareModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
                 </Grid>
 
                 <!-- Quick Add Share Card -->
@@ -342,16 +373,19 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Margin="0,0,0,16">
+                <Grid Grid.Row="0" Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="220"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
                         <TextBlock Text="Users &amp; Access" FontSize="24" FontWeight="Bold" Foreground="White"/>
                         <TextBlock Text="Create usernames and passwords for people connecting to your shared folders (double-click a user to edit)" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <Button Grid.Column="1" Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="UsersSearchBox" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0"
+                             ToolTip="Search users by username or full name" TextChanged="UsersSearchBox_TextChanged"/>
+                    <Button Grid.Column="2" Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
                 </Grid>
 
                 <!-- Users Grid -->
@@ -414,8 +448,53 @@
                             <CheckBox x:Name="SettingSmb3Check" Content="Enable SMB 3.0 (Recommended — fastest &amp; most secure for Windows 10 / 11)" Foreground="White" Margin="0,0,0,8"/>
                             <CheckBox x:Name="SettingSmb2Check" Content="Enable SMB 2.0 / 2.1 (Recommended for older Windows, macOS, and Linux devices)" Foreground="White" Margin="0,0,0,8"/>
                             <CheckBox x:Name="SettingSmb1Check" Content="Enable SMB 1.0 (Legacy — only needed for very old printers or media players)" Foreground="#FCA5A5" Margin="0,0,0,12"/>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="290"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Idle Disconnect" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}"/>
+                                <ComboBox x:Name="SettingIdleTimeoutCombo" Grid.Column="1" SelectedValuePath="Tag">
+                                    <ComboBoxItem Content="Never (Keep devices connected)" Tag="0"/>
+                                    <ComboBoxItem Content="After 15 minutes of inactivity" Tag="15"/>
+                                    <ComboBoxItem Content="After 30 minutes of inactivity" Tag="30"/>
+                                    <ComboBoxItem Content="After 60 minutes of inactivity" Tag="60"/>
+                                    <ComboBoxItem Content="After 120 minutes of inactivity" Tag="120"/>
+                                </ComboBox>
+                                <TextBlock Grid.Column="2" Text="Automatically closes inactive connections to free resources." Foreground="{StaticResource TextMuted}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
+                            </Grid>
+
                             <Separator Background="{StaticResource BorderDark}" Margin="0,4,0,12"/>
-                            <CheckBox x:Name="SettingAutoFreePortCheck" Content="Automatically prepare Port 445 when OpenSMB starts" Foreground="White" Margin="0,0,0,12"/>
+                            <CheckBox x:Name="SettingAutoFreePortCheck" Content="Automatically prepare Port 445 when OpenSMB starts" Foreground="White" Margin="0,0,0,8"/>
+                            <CheckBox x:Name="SettingStartWithWindowsCheck" Content="Start OpenSMB Dashboard minimized in System Tray when Windows starts" Foreground="White" Margin="0,0,0,12"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- IP Access Control -->
+                    <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="18" Margin="0,0,0,14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="IP Access Control (Network Firewall Filter)" FontSize="15" FontWeight="SemiBold" Foreground="White" Margin="0,0,0,10"/>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="290"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Filter Mode" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}"/>
+                                <ComboBox x:Name="IpFilterModeCombo" Grid.Column="1" SelectedValuePath="Tag">
+                                    <ComboBoxItem Content="Disabled (Allow any PC on network)" Tag="Disabled"/>
+                                    <ComboBoxItem Content="Allow Only Listed IPs / Subnets" Tag="AllowList"/>
+                                    <ComboBoxItem Content="Block Listed IPs / Subnets" Tag="BlockList"/>
+                                </ComboBox>
+                                <TextBlock Grid.Column="2" Text="Restrict which devices on your LAN can reach OpenSMB." Foreground="{StaticResource TextMuted}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
+                            </Grid>
+
+                            <TextBlock Text="IP Addresses or CIDR Subnets (comma or line separated, e.g. 192.168.1.0/24, 192.168.1.50)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                            <TextBox x:Name="IpRulesBox" Height="64" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12"/>
+
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Button Content="Apply Server Settings" Click="ApplySettingsBtn_Click" Style="{StaticResource PrimaryBtn}"/>
                             </StackPanel>
@@ -439,17 +518,18 @@
             <Grid x:Name="PageLogs" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" Margin="0,0,0,14">
+                <Grid Grid.Row="0" Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
                         <TextBlock Text="Activity Logs" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="View recent sharing events and save a report if you need help troubleshooting" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="View recent sharing events, file changes, and save a report if you need help troubleshooting" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                         <Button Content="Refresh Logs" Click="RefreshLogsBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,2,8,2"/>
@@ -458,7 +538,22 @@
                     </WrapPanel>
                 </Grid>
 
-                <Border Grid.Row="1" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
+                <!-- Log Search & Filter Bar -->
+                <Grid Grid.Row="1" Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="220"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="LogsSearchBox" Grid.Column="0" Margin="0,0,10,0" ToolTip="Search logs by keyword, IP, filename, or username" TextChanged="LogsFilter_Changed"/>
+                    <ComboBox x:Name="LogsFilterCombo" Grid.Column="1" SelectedValuePath="Tag" SelectionChanged="LogsFilter_Changed">
+                        <ComboBoxItem Content="All Events" Tag="All" IsSelected="True"/>
+                        <ComboBoxItem Content="Warnings &amp; Errors" Tag="WarnError"/>
+                        <ComboBoxItem Content="Connections &amp; Security" Tag="AuthSec"/>
+                        <ComboBoxItem Content="File Activity ([FILE])" Tag="File"/>
+                    </ComboBox>
+                </Grid>
+
+                <Border Grid.Row="2" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                     <TextBox x:Name="LogsTextBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"
                              Background="#0B1120" Foreground="#CBD5E1"/>

@@ -12,23 +12,30 @@ public partial class App : Wpf.Application
     private EventWaitHandle? _showWindowEvent;
     private CancellationTokenSource? _listenerCts;
 
+    public static bool StartMinimized { get; private set; }
+
     protected override void OnStartup(Wpf.StartupEventArgs e)
     {
+        StartMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+
         _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
         if (!createdNew)
         {
-            try
+            if (!StartMinimized)
             {
-                using var existingEvent = EventWaitHandle.OpenExisting(ShowEventName);
-                existingEvent.Set();
-            }
-            catch
-            {
-                Wpf.MessageBox.Show(
-                    "OpenSMB Dashboard is already running (check your System Tray near the clock).",
-                    "OpenSMB",
-                    Wpf.MessageBoxButton.OK,
-                    Wpf.MessageBoxImage.Information);
+                try
+                {
+                    using var existingEvent = EventWaitHandle.OpenExisting(ShowEventName);
+                    existingEvent.Set();
+                }
+                catch
+                {
+                    Wpf.MessageBox.Show(
+                        "OpenSMB Dashboard is already running (check your System Tray near the clock).",
+                        "OpenSMB",
+                        Wpf.MessageBoxButton.OK,
+                        Wpf.MessageBoxImage.Information);
+                }
             }
 
             Shutdown();

@@ -1,11 +1,22 @@
 ; OpenSMB 1-Click Windows Installer (Inno Setup 6)
 ; Supports Fresh Install (asks Port 445 permission) AND Smart Seamless Upgrade (auto-closes app & preserves settings)
+; Pass /DSlimBuild to ISCC.exe to build the framework-dependent slim installer (requires .NET 8 Desktop Runtime)
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"
+
+#ifdef SlimBuild
+  #define ServiceSrcDir "..\publish\Service-Slim\*"
+  #define UiSrcDir "..\publish\UI-Slim\*"
+  #define SetupOutputName "OpenSMB-Setup-Slim"
+#else
+  #define ServiceSrcDir "..\publish\Service\*"
+  #define UiSrcDir "..\publish\UI\*"
+  #define SetupOutputName "OpenSMB-Setup"
+#endif
 
 [Setup]
 AppId={#MyAppId}
@@ -22,7 +33,7 @@ LicenseFile=..\LICENSE
 SetupIconFile=..\assets\OpenSMB.ico
 UninstallDisplayIcon={app}\UI\{#MyAppExeName}
 OutputDir=..\dist
-OutputBaseFilename=OpenSMB-Setup
+OutputBaseFilename={#SetupOutputName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -39,8 +50,8 @@ Name: "installservice"; Description: "Install OpenSMB as an auto-start Windows B
 Name: "desktopicon"; Description: "Create a Desktop shortcut for OpenSMB Dashboard"; GroupDescription: "Shortcuts:"; Check: not IsUpgrade
 
 [Files]
-Source: "..\publish\Service\*"; DestDir: "{app}\Service"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\publish\UI\*"; DestDir: "{app}\UI"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ServiceSrcDir}"; DestDir: "{app}\Service"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#UiSrcDir}"; DestDir: "{app}\UI"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\scripts\Free-Port445.ps1"; DestDir: "{app}\Scripts"; Flags: ignoreversion
 Source: "..\scripts\Restore-WindowsSharing.ps1"; DestDir: "{app}\Scripts"; Flags: ignoreversion
 Source: "..\assets\OpenSMB.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
@@ -85,6 +96,22 @@ begin
   Result := RegKeyExists(HKLM, UninstallKey) or RegKeyExists(HKLM64, UninstallKey);
 end;
 
+#ifdef SlimBuild
+function HasDotNet8DesktopRuntime(): Boolean;
+var
+  FindRec: TFindRec;
+  BasePath: String;
+begin
+  Result := False;
+  BasePath := ExpandConstant('{pf64}\dotnet\shared\Microsoft.WindowsDesktop.App');
+  if DirExists(BasePath) and FindFirst(BasePath + '\8.*', FindRec) then
+  begin
+    Result := True;
+    FindClose(FindRec);
+  end;
+end;
+#endif
+
 function IsUpgrade(): Boolean;
 begin
   Result := UpgradeMode;
@@ -96,7 +123,24 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+#ifdef SlimBuild
+var
+  ErrorCode: Integer;
+#endif
 begin
+#ifdef SlimBuild
+  if not HasDotNet8DesktopRuntime() then
+  begin
+    if MsgBox('OpenSMB Slim requires the Microsoft .NET 8 Desktop Runtime (x64).' + #13#10 + #13#10 +
+              'Open the official Microsoft download page now (or download the full standalone OpenSMB-Setup.exe)?',
+              mbConfirmation, MB_YESNO) = IDYES then
+    begin
+      ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/8.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+    end;
+    Result := False;
+    Exit;
+  end;
+#endif
   UpgradeMode := DetectExistingInstall();
   Result := True;
 end;
@@ -114,7 +158,6 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  // On upgrade, skip directory and tasks pages automatically
   if UpgradeMode and ((PageID = wpSelectDir) or (PageID = wpSelectTasks)) then
     Result := True
   else
@@ -126,7 +169,6 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  // Always gracefully close any running UI (even minimized in tray) and stop service before replacing binaries
   Exec('taskkill.exe', '/F /IM OpenSMB.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('sc.exe', 'stop OpenSMBService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1200);

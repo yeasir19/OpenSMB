@@ -27,7 +27,7 @@ public sealed class GitHubUpdaterService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.3.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.4.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -52,6 +52,9 @@ public sealed class GitHubUpdaterService
 
         if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
         {
+            var exeAssets = new List<(string Name, string Url, long Size)>();
+            var shaAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var asset in assetsEl.EnumerateArray())
             {
                 var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? string.Empty : string.Empty;
@@ -60,15 +63,35 @@ public sealed class GitHubUpdaterService
 
                 if (string.IsNullOrEmpty(dlUrl)) continue;
 
-                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && installerUrl is null)
+                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
-                    installerUrl = dlUrl;
-                    installerName = name;
-                    installerSize = size;
+                    exeAssets.Add((name, dlUrl, size));
                 }
-                else if (name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase) && shaUrl is null)
+                else if (name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
                 {
-                    shaUrl = dlUrl;
+                    shaAssets[name] = dlUrl;
+                }
+            }
+
+            // Prefer full self-contained OpenSMB-Setup.exe over slim variant
+            var chosen = exeAssets.FirstOrDefault(x => !x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrEmpty(chosen.Url) && exeAssets.Count > 0)
+            {
+                chosen = exeAssets[0];
+            }
+
+            if (!string.IsNullOrEmpty(chosen.Url))
+            {
+                installerName = chosen.Name;
+                installerUrl = chosen.Url;
+                installerSize = chosen.Size;
+                if (shaAssets.TryGetValue(chosen.Name + ".sha256", out var exactSha))
+                {
+                    shaUrl = exactSha;
+                }
+                else
+                {
+                    shaUrl = shaAssets.Values.FirstOrDefault();
                 }
             }
         }

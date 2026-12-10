@@ -1,0 +1,113 @@
+using System.Net;
+using OpenSMB.Core.Models;
+using OpenSMB.Core.Security;
+using Xunit;
+
+namespace OpenSMB.Tests;
+
+public sealed class CoreSecurityTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "OpenSMB_Tests_" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+        }
+        catch { }
+    }
+
+    [Fact]
+    public void DpapiProtector_RoundTripsSecret()
+    {
+        const string secret = "My#Secret!2026";
+        var protectedText = DpapiProtector.Protect(secret);
+
+        Assert.StartsWith("dpapi:", protectedText);
+        Assert.NotEqual(secret, protectedText);
+        Assert.Equal(secret, DpapiProtector.Unprotect(protectedText));
+    }
+
+    [Fact]
+    public void ConfigStore_DefaultHasNoUsersAndNoShares()
+    {
+        var store = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var cfg = store.LoadOrCreateDefault();
+
+        Assert.Empty(cfg.Users);
+        Assert.Empty(cfg.Shares);
+        Assert.Equal(ConfigStore.FixedSmbPort, cfg.Server.Port);
+    }
+
+    [Fact]
+    public void ConfigStore_EncryptsOnDisk_SanitizesClient_AndPreservesPassword()
+    {
+        var path = Path.Combine(_tempDir, "config.json");
+        var store = new ConfigStore(path);
+        var cfg = store.LoadOrCreateDefault();
+
+        cfg.Users.Add(new UserConfig
+        {
+            Username = "alice",
+            FullName = "Alice Smith",
+            Password = "StrongPassword!1",
+            IsEnabled = true
+        });
+        cfg.Shares.Add(new ShareConfig
+        {
+            Name = "Media",
+            LocalPath = Path.Combine(_tempDir, "Media"),
+            ReadOnlyUsers = { "alice" },
+            AllowAllAuthenticatedRead = false,
+            AllowAllAuthenticatedWrite = false,
+            IsEnabled = true
+        });
+
+        var saved = store.Save(cfg);
+        var rawJson = File.ReadAllText(path);
+
+        Assert.DoesNotContain("StrongPassword!1", rawJson);
+        Assert.Contains("dpapi:", rawJson);
+
+        var clientView = ConfigStore.SanitizeForClient(saved);
+        Assert.Equal(string.Empty, clientView.Users[0].Password);
+        Assert.Equal(string.Empty, clientView.Users[0].ProtectedPassword);
+        Assert.True(clientView.Users[0].HasPassword);
+        Assert.Equal("Alice Smith", clientView.Users[0].FullName);
+
+        // Update FullName without re-sending password; existing DPAPI secret must remain intact
+        clientView.Users[0].FullName = "Alice M. Smith";
+        store.Save(clientView);
+
+        var reloaded = store.LoadOrCreateDefault();
+        Assert.Equal("Alice M. Smith", reloaded.Users[0].FullName);
+        Assert.Equal("StrongPassword!1", reloaded.Users[0].Password);
+    }
+
+    [Theory]
+    [InlineData("Disabled", new[] { "10.0.0.1" }, "192.168.1.55", true)]
+    [InlineData("AllowList", new[] { "192.168.1.0/24" }, "192.168.1.42", true)]
+    [InlineData("AllowList", new[] { "192.168.1.0/24" }, "192.168.2.42", false)]
+    [InlineData("AllowList", new[] { "192.168.1.50" }, "192.168.1.50", true)]
+    [InlineData("BlockList", new[] { "192.168.1.99" }, "192.168.1.99", false)]
+    [InlineData("BlockList", new[] { "10.0.0.0/8" }, "192.168.1.10", true)]
+    [InlineData("AllowList", new[] { "10.0.0.1" }, "127.0.0.1", true)] // loopback always allowed
+    public void IpFilterEvaluator_EvaluatesSingleAndCidrCorrectly(string mode, string[] rules, string ipText, bool expected)
+    {
+        var ip = IPAddress.Parse(ipText);
+        Assert.Equal(expected, IpFilterEvaluator.IsAllowed(ip, mode, rules));
+    }
+
+    [Theory]
+    [InlineData("192.168.1.0/24", true)]
+    [InlineData("10.0.0.5", true)]
+    [InlineData("fe80::/10", true)]
+    [InlineData("999.999.1.1", false)]
+    [InlineData("192.168.1.0/33", false)]
+    [InlineData("", false)]
+    public void IpFilterEvaluator_ValidatesRuleSyntax(string rule, bool expected)
+    {
+        Assert.Equal(expected, IpFilterEvaluator.IsValidRule(rule));
+    }
+}

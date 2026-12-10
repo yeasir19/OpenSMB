@@ -17,6 +17,9 @@ public sealed class ServerSettings
     public bool EnableSmb2 { get; set; } = true;
     public bool EnableSmb3 { get; set; } = true;
     public bool AutoFreePort445 { get; set; } = false;
+    public int IdleTimeoutMinutes { get; set; } = 0;
+    public string IpFilterMode { get; set; } = "Disabled";
+    public List<string> IpRules { get; set; } = new();
 }
 
 public sealed class UserConfig

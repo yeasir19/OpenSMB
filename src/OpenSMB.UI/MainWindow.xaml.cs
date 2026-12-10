@@ -9,6 +9,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -25,11 +26,13 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.3.0";
+    private const string AppVersion = "v1.4.0";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string CreatorProfileUrl = "https://github.com/yeasir19";
     private const string RegistryPrefsPath = @"Software\OpenSMB";
+    private const string RegistryRunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValueName = "OpenSMB";
     private const string SkippedVersionValueName = "SkippedUpdateVersion";
     private static readonly char[] InvalidShareChars = { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
 
@@ -73,6 +76,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<UserConfig> _users = new();
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
     private readonly List<EndpointOption> _endpointOptions = new();
+    private List<string> _rawLogLines = new();
 
     public MainWindow()
     {
@@ -86,11 +90,21 @@ public partial class MainWindow : Window
         UsersGrid.ItemsSource = _users;
         ModalUserPermGrid.ItemsSource = _sharePermissionRows;
 
+        CollectionViewSource.GetDefaultView(_shares).Filter = FilterShareItem;
+        CollectionViewSource.GetDefaultView(_users).Filter = FilterUserItem;
+
         PopulateNetworkOptions();
         InitializeSystemTray();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _pollTimer.Tick += async (_, _) => await RefreshStatusAsync();
+
+        if (App.StartMinimized)
+        {
+            ShowInTaskbar = false;
+            WindowState = WindowState.Minimized;
+            Hide();
+        }
 
         Loaded += async (_, _) =>
         {
@@ -201,6 +215,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            ShowInTaskbar = true;
             Show();
             WindowState = WindowState.Normal;
             Activate();
@@ -444,6 +459,13 @@ public partial class MainWindow : Window
         SettingSmb2Check.IsChecked = s.EnableSmb2;
         SettingSmb1Check.IsChecked = s.EnableSmb1;
         SettingAutoFreePortCheck.IsChecked = s.AutoFreePort445;
+        SettingIdleTimeoutCombo.SelectedValue = s.IdleTimeoutMinutes.ToString();
+        if (SettingIdleTimeoutCombo.SelectedIndex < 0) SettingIdleTimeoutCombo.SelectedIndex = 0;
+
+        IpFilterModeCombo.SelectedValue = string.IsNullOrWhiteSpace(s.IpFilterMode) ? IpFilterModes.Disabled : s.IpFilterMode;
+        if (IpFilterModeCombo.SelectedIndex < 0) IpFilterModeCombo.SelectedIndex = 0;
+        IpRulesBox.Text = string.Join(Environment.NewLine, s.IpRules ?? new List<string>());
+        SettingStartWithWindowsCheck.IsChecked = IsWindowsStartupEnabled();
     }
 
     private async Task RefreshStatusAsync()
@@ -487,6 +509,11 @@ public partial class MainWindow : Window
             : "Sessions";
         KpiShares.Text = status.ShareCount.ToString();
         KpiUsers.Text = status.UserCount.ToString();
+
+        KpiReadSpeed.Text = FormatRate(status.ReadBytesPerSec);
+        KpiWriteSpeed.Text = FormatRate(status.WriteBytesPerSec);
+        KpiTotalRead.Text = FormatBytes(status.TotalBytesRead);
+        KpiTotalWritten.Text = FormatBytes(status.TotalBytesWritten);
 
         var p445 = status.Port445;
         var p445Text = p445.IsPortBusy
@@ -1110,15 +1137,35 @@ public partial class MainWindow : Window
         }
 
         var bindIp = BindAddressCombo.SelectedValue?.ToString() ?? "0.0.0.0";
+        int idleMinutes = int.TryParse((SettingIdleTimeoutCombo.SelectedValue as string) ?? (SettingIdleTimeoutCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString(), out var m)
+            ? m
+            : 0;
+        var ipFilterMode = (IpFilterModeCombo.SelectedValue as string)
+            ?? (IpFilterModeCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString()
+            ?? IpFilterModes.Disabled;
+
+        var parsedRules = IpRulesBox.Text
+            .Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var invalidRule = parsedRules.FirstOrDefault(r => !IpFilterEvaluator.IsValidRule(r));
+        if (invalidRule is not null)
+        {
+            await ShowInfoAsync("Invalid IP / Subnet Rule", $"'{invalidRule}' is not a valid IP address or CIDR subnet (example: 192.168.1.0/24).");
+            return;
+        }
+
         bool networkChanged =
             !string.Equals(_config.Server.BindAddress, bindIp, StringComparison.OrdinalIgnoreCase) ||
             _config.Server.EnableSmb1 != smb1 ||
             _config.Server.EnableSmb2 != smb2 ||
-            _config.Server.EnableSmb3 != smb3;
+            _config.Server.EnableSmb3 != smb3 ||
+            _config.Server.IdleTimeoutMinutes != idleMinutes;
 
         if (_isServerRunning && networkChanged && _sessions.Count > 0)
         {
-            if (!await ShowConfirmAsync("Restart Sharing", $"Applying network or compatibility changes will briefly restart sharing and disconnect {_sessions.Count} connected device(s).\n\nContinue?", "Continue"))
+            if (!await ShowConfirmAsync("Restart Sharing", $"Applying network, compatibility, or idle timeout changes will briefly restart sharing and disconnect {_sessions.Count} connected device(s).\n\nContinue?", "Continue"))
             {
                 return;
             }
@@ -1130,6 +1177,11 @@ public partial class MainWindow : Window
         _config.Server.EnableSmb2 = smb2;
         _config.Server.EnableSmb3 = smb3;
         _config.Server.AutoFreePort445 = SettingAutoFreePortCheck.IsChecked == true;
+        _config.Server.IdleTimeoutMinutes = idleMinutes;
+        _config.Server.IpFilterMode = ipFilterMode;
+        _config.Server.IpRules = parsedRules;
+
+        SetWindowsStartupEnabled(SettingStartWithWindowsCheck.IsChecked == true);
 
         if (await AutoSaveAndApplyAsync())
         {
@@ -1156,6 +1208,120 @@ public partial class MainWindow : Window
         await RefreshStatusAsync();
     }
 
+    // --- Search, Filtering & Throughput Formatting ---
+    private bool FilterShareItem(object obj)
+    {
+        if (obj is not ShareConfig share) return false;
+        var q = SharesSearchBox?.Text.Trim();
+        if (string.IsNullOrEmpty(q)) return true;
+        return share.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               share.LocalPath.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool FilterUserItem(object obj)
+    {
+        if (obj is not UserConfig user) return false;
+        var q = UsersSearchBox?.Text.Trim();
+        if (string.IsNullOrEmpty(q)) return true;
+        return user.Username.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               user.FullName.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        CollectionViewSource.GetDefaultView(_shares)?.Refresh();
+    }
+
+    private void UsersSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        CollectionViewSource.GetDefaultView(_users)?.Refresh();
+    }
+
+    private void LogsFilter_Changed(object sender, EventArgs e)
+    {
+        ApplyLogsFilter();
+    }
+
+    private void ApplyLogsFilter()
+    {
+        if (LogsTextBox is null) return;
+
+        var search = LogsSearchBox?.Text.Trim() ?? string.Empty;
+        var filterTag = (LogsFilterCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "All";
+
+        IEnumerable<string> filtered = _rawLogLines;
+
+        filtered = filterTag switch
+        {
+            "WarnError" => filtered.Where(l => l.Contains("[Warning]", StringComparison.OrdinalIgnoreCase) ||
+                                               l.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
+                                               l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
+            "AuthSec" => filtered.Where(l => l.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("Disconnect", StringComparison.OrdinalIgnoreCase)),
+            "File" => filtered.Where(l => l.Contains("[FILE]", StringComparison.OrdinalIgnoreCase)),
+            _ => filtered
+        };
+
+        if (!string.IsNullOrEmpty(search))
+        {
+            filtered = filtered.Where(l => l.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var result = filtered.ToList();
+        LogsTextBox.Text = result.Count == 0
+            ? "(No matching activity log entries.)"
+            : string.Join(Environment.NewLine, result);
+        LogsTextBox.ScrollToEnd();
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double val = Math.Max(0, bytes);
+        int idx = 0;
+        while (val >= 1024 && idx < units.Length - 1)
+        {
+            val /= 1024;
+            idx++;
+        }
+        return idx == 0 ? $"{val:0} {units[idx]}" : $"{val:0.0} {units[idx]}";
+    }
+
+    private static string FormatRate(double bytesPerSec) => $"{FormatBytes((long)bytesPerSec)}/s";
+
+    private static bool IsWindowsStartupEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistryRunPath);
+            return key?.GetValue(RunValueName) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void SetWindowsStartupEnabled(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RegistryRunPath);
+            if (enabled && !string.IsNullOrEmpty(Environment.ProcessPath))
+            {
+                key.SetValue(RunValueName, $"\"{Environment.ProcessPath}\" --minimized");
+            }
+            else
+            {
+                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+            }
+        }
+        catch { }
+    }
+
     // --- Activity Logs ---
     private async void RefreshLogsBtn_Click(object sender, RoutedEventArgs e) => await RefreshLogsAsync();
 
@@ -1168,10 +1334,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        LogsTextBox.Text = lines.Count == 0
-            ? "(No activity recorded yet.)"
-            : string.Join(Environment.NewLine, lines);
-        LogsTextBox.ScrollToEnd();
+        _rawLogLines = lines;
+        ApplyLogsFilter();
     }
 
     private void OpenLogsFolderBtn_Click(object sender, RoutedEventArgs e)

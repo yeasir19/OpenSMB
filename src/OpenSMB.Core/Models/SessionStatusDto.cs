@@ -13,6 +13,10 @@ public sealed class ServerStatusDto
     public List<ActiveSessionDto> ActiveSessions { get; set; } = new();
     public int ShareCount { get; set; }
     public int UserCount { get; set; }
+    public long TotalBytesRead { get; set; }
+    public long TotalBytesWritten { get; set; }
+    public double ReadBytesPerSec { get; set; }
+    public double WriteBytesPerSec { get; set; }
 }
 
 public sealed class Port445StateDto

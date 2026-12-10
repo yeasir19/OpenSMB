@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics;
 using System.Net;
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,7 @@ public sealed class OpenSmbServerEngine : IDisposable
     private readonly ConfigStore _configStore;
     private readonly Port445Manager _port445Manager;
     private readonly ILogger<OpenSmbServerEngine> _logger;
+    private readonly TransferStats _transferStats = new();
     private readonly object _sync = new();
 
     private SMBServer? _server;
@@ -27,6 +29,12 @@ public sealed class OpenSmbServerEngine : IDisposable
     private bool _isRunning;
     private DateTimeOffset? _startedAtUtc;
     private string _lastError = string.Empty;
+
+    private long _lastSampleTimestamp = Stopwatch.GetTimestamp();
+    private long _lastSampleReadBytes;
+    private long _lastSampleWrittenBytes;
+    private double _lastReadBytesPerSec;
+    private double _lastWriteBytesPerSec;
 
     public OpenSmbServerEngine(
         ConfigStore configStore,
@@ -115,7 +123,18 @@ public sealed class OpenSmbServerEngine : IDisposable
                 _server = new SMBServer(_activeShares, gssProvider);
                 _server.ConnectionRequested += (_, args) =>
                 {
-                    _logger.LogInformation("Incoming SMB connection from {RemoteEndPoint}", args.IPEndPoint);
+                    var snapshot = _currentConfig.Server;
+                    bool allowed = IpFilterEvaluator.IsAllowed(args.IPEndPoint.Address, snapshot.IpFilterMode, snapshot.IpRules);
+                    args.Accept = allowed;
+
+                    if (!allowed)
+                    {
+                        _logger.LogWarning("[SECURITY] Blocked SMB connection from {RemoteEndPoint} (IP Filter: {Mode})", args.IPEndPoint, snapshot.IpFilterMode);
+                    }
+                    else
+                    {
+                        _logger.LogInformation("Incoming SMB connection from {RemoteEndPoint}", args.IPEndPoint);
+                    }
                 };
                 _server.LogEntryAdded += (_, entry) =>
                 {
@@ -132,12 +151,17 @@ public sealed class OpenSmbServerEngine : IDisposable
                     }
                 };
 
+                TimeSpan? idleTimeout = settings.IdleTimeoutMinutes > 0
+                    ? TimeSpan.FromMinutes(settings.IdleTimeoutMinutes)
+                    : null;
+
                 _server.Start(
                     bindIp,
                     SMBTransportType.DirectTCPTransport,
                     settings.EnableSmb1,
                     settings.EnableSmb2,
-                    settings.EnableSmb3
+                    settings.EnableSmb3,
+                    idleTimeout
                 );
 
                 _isRunning = true;
@@ -187,6 +211,8 @@ public sealed class OpenSmbServerEngine : IDisposable
                 _mountedSharePaths.Clear();
                 _isRunning = false;
                 _startedAtUtc = null;
+                _lastReadBytesPerSec = 0;
+                _lastWriteBytesPerSec = 0;
             }
 
             _logger.LogInformation("OpenSMB server stopped.");
@@ -214,20 +240,21 @@ public sealed class OpenSmbServerEngine : IDisposable
                 return (true, "Configuration saved. Server stopped because no enabled users remain.");
             }
 
-            bool networkSettingsChanged =
+            bool listenerSettingsChanged =
                 !string.Equals(previousServer.BindAddress, saved.Server.BindAddress, StringComparison.OrdinalIgnoreCase) ||
                 previousServer.EnableSmb1 != saved.Server.EnableSmb1 ||
                 previousServer.EnableSmb2 != saved.Server.EnableSmb2 ||
-                previousServer.EnableSmb3 != saved.Server.EnableSmb3;
+                previousServer.EnableSmb3 != saved.Server.EnableSmb3 ||
+                previousServer.IdleTimeoutMinutes != saved.Server.IdleTimeoutMinutes;
 
-            if (networkSettingsChanged)
+            if (listenerSettingsChanged)
             {
-                _logger.LogInformation("Network or SMB dialect settings changed; restarting SMB listener.");
+                _logger.LogInformation("Network, dialect, or idle timeout settings changed; restarting SMB listener.");
                 Stop();
                 return Start();
             }
 
-            // Hot-apply Users & Shares without interrupting active TCP connections!
+            // Hot-apply Users, Shares & IP Filter Rules without interrupting active TCP connections!
             SyncSharesLive(saved.Shares);
             _lastError = string.Empty;
             _logger.LogInformation("Configuration saved and applied live without restarting SMB server.");
@@ -267,6 +294,8 @@ public sealed class OpenSmbServerEngine : IDisposable
     {
         lock (_sync)
         {
+            UpdateTransferRatesLocked();
+
             var settings = _currentConfig.Server;
             var status = new ServerStatusDto
             {
@@ -279,7 +308,11 @@ public sealed class OpenSmbServerEngine : IDisposable
                 StartedAtUtc = _startedAtUtc,
                 Port445 = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort),
                 ShareCount = _currentConfig.Shares.Count(s => s.IsEnabled),
-                UserCount = _currentConfig.Users.Count(u => u.IsEnabled)
+                UserCount = _currentConfig.Users.Count(u => u.IsEnabled),
+                TotalBytesRead = _transferStats.TotalBytesRead,
+                TotalBytesWritten = _transferStats.TotalBytesWritten,
+                ReadBytesPerSec = _isRunning ? _lastReadBytesPerSec : 0,
+                WriteBytesPerSec = _isRunning ? _lastWriteBytesPerSec : 0
             };
 
             if (_isRunning && _server is not null)
@@ -312,6 +345,26 @@ public sealed class OpenSmbServerEngine : IDisposable
         }
     }
 
+    private void UpdateTransferRatesLocked()
+    {
+        long nowTicks = Stopwatch.GetTimestamp();
+        double elapsedSec = (double)(nowTicks - _lastSampleTimestamp) / Stopwatch.Frequency;
+        if (elapsedSec < 0.4)
+        {
+            return;
+        }
+
+        long currentRead = _transferStats.TotalBytesRead;
+        long currentWritten = _transferStats.TotalBytesWritten;
+
+        _lastReadBytesPerSec = Math.Max(0, (currentRead - _lastSampleReadBytes) / elapsedSec);
+        _lastWriteBytesPerSec = Math.Max(0, (currentWritten - _lastSampleWrittenBytes) / elapsedSec);
+
+        _lastSampleReadBytes = currentRead;
+        _lastSampleWrittenBytes = currentWritten;
+        _lastSampleTimestamp = nowTicks;
+    }
+
     private static List<string> ExtractOpenFiles(SessionInformation session)
     {
         var results = new List<string>();
@@ -319,6 +372,7 @@ public sealed class OpenSmbServerEngine : IDisposable
         {
             if (session.OpenFiles is IEnumerable enumerable)
             {
+                var nowUtc = DateTime.UtcNow;
                 foreach (var item in enumerable)
                 {
                     if (item is OpenFileInformation openFile)
@@ -328,7 +382,17 @@ public sealed class OpenSmbServerEngine : IDisposable
                         var displayPath = string.IsNullOrEmpty(share)
                             ? (string.IsNullOrEmpty(relPath) ? "(Root)" : relPath)
                             : (string.IsNullOrEmpty(relPath) ? $"\\{share}" : $"\\{share}\\{relPath}");
-                        results.Add(displayPath);
+
+                        var accessLabel = openFile.FileAccess switch
+                        {
+                            FileAccess.ReadWrite => "Read/Write",
+                            FileAccess.Write => "Write",
+                            _ => "Read"
+                        };
+
+                        var openedDuration = nowUtc - openFile.OpenedDT.ToUniversalTime();
+                        var durationLabel = FormatDuration(openedDuration);
+                        results.Add($"{displayPath} [{accessLabel}, {durationLabel}]");
                     }
                     else if (item is not null)
                     {
@@ -346,6 +410,14 @@ public sealed class OpenSmbServerEngine : IDisposable
         }
 
         return results;
+    }
+
+    private static string FormatDuration(TimeSpan elapsed)
+    {
+        if (elapsed.TotalSeconds < 0) return "0s";
+        if (elapsed.TotalHours >= 1) return $"{(int)elapsed.TotalHours}h {elapsed.Minutes}m";
+        if (elapsed.TotalMinutes >= 1) return $"{elapsed.Minutes}m {elapsed.Seconds}s";
+        return $"{elapsed.Seconds}s";
     }
 
     private string? GetUserPassword(string userName)
@@ -392,7 +464,6 @@ public sealed class OpenSmbServerEngine : IDisposable
 
         lock (_activeShares)
         {
-            // Remove disabled, deleted, or path-changed shares
             for (int i = _activeShares.Count - 1; i >= 0; i--)
             {
                 var existing = _activeShares[i];
@@ -406,7 +477,6 @@ public sealed class OpenSmbServerEngine : IDisposable
                 }
             }
 
-            // Add new or path-updated shares
             foreach (var (name, target) in desired)
             {
                 if (!_mountedSharePaths.ContainsKey(name))
@@ -434,12 +504,12 @@ public sealed class OpenSmbServerEngine : IDisposable
         var shareName = cfg.Name.Trim();
         Directory.CreateDirectory(normalizedPath);
 
-        var ntFileStore = new NTDirectoryFileSystem(normalizedPath);
-        var share = new FileSystemShare(shareName, ntFileStore);
+        var rawStore = new NTDirectoryFileSystem(normalizedPath);
+        var auditedStore = new ObservableFileStore(shareName, rawStore, _transferStats, _logger);
+        var share = new FileSystemShare(shareName, auditedStore);
 
         share.AccessRequested += (_, args) =>
         {
-            // Dynamically evaluate latest ShareConfig so permission/toggle edits apply live without restart
             var latestShare = _currentConfig.Shares.FirstOrDefault(
                 s => s.IsEnabled && string.Equals(s.Name.Trim(), shareName, StringComparison.OrdinalIgnoreCase));
             args.Allow = latestShare is not null && EvaluateAccess(latestShare, args.UserName, args.RequestedAccess);
@@ -459,7 +529,7 @@ public sealed class OpenSmbServerEngine : IDisposable
         return normalizedPath;
     }
 
-    private static bool EvaluateAccess(ShareConfig share, string userName, FileAccess requestedAccess)
+    public static bool EvaluateAccess(ShareConfig share, string userName, FileAccess requestedAccess)
     {
         if (string.IsNullOrWhiteSpace(userName))
         {
