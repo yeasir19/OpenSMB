@@ -32,7 +32,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
                             <Border Background="#1E3A8A" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v1.4" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                <TextBlock Text="v1.4.5" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Local Network File Sharing" FontSize="11" Foreground="{StaticResource TextMuted}"/>
@@ -506,8 +506,8 @@
                             <TextBlock Text="Windows File Sharing Port (Port 445)" FontSize="15" FontWeight="SemiBold" Foreground="White"/>
                             <TextBlock x:Name="ToolsPortDetailText" Text="Checking Port 445 status..." FontSize="13" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,12" TextWrapping="Wrap"/>
                             <WrapPanel>
-                                <Button Content="Use OpenSMB on Port 445" Click="FreePortBtn_Click" Style="{StaticResource PrimaryBtn}" Background="#0F766E" Margin="0,0,10,4"/>
-                                <Button Content="Restore Built-in Windows Sharing" Click="RestoreWinBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,4"/>
+                                <Button x:Name="UseOpenSmbPortBtn" Content="Use OpenSMB on Port 445" Click="FreePortBtn_Click" Style="{StaticResource PrimaryBtn}" Background="#0F766E" Margin="0,0,10,4"/>
+                                <Button x:Name="RestoreWinSharingBtn" Content="Restore Built-in Windows Sharing" Click="RestoreWinBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,4"/>
                             </WrapPanel>
                         </StackPanel>
                     </Border>
@@ -547,9 +547,14 @@
                     <TextBox x:Name="LogsSearchBox" Grid.Column="0" Margin="0,0,10,0" ToolTip="Search logs by keyword, IP, filename, or username" TextChanged="LogsFilter_Changed"/>
                     <ComboBox x:Name="LogsFilterCombo" Grid.Column="1" SelectedValuePath="Tag" SelectionChanged="LogsFilter_Changed">
                         <ComboBoxItem Content="All Events" Tag="All" IsSelected="True"/>
+                        <ComboBoxItem Content="Info Only" Tag="Info"/>
+                        <ComboBoxItem Content="Warnings Only" Tag="Warning"/>
+                        <ComboBoxItem Content="Errors Only" Tag="Error"/>
                         <ComboBoxItem Content="Warnings &amp; Errors" Tag="WarnError"/>
-                        <ComboBoxItem Content="Connections &amp; Security" Tag="AuthSec"/>
+                        <ComboBoxItem Content="Connections &amp; Auth" Tag="Auth"/>
+                        <ComboBoxItem Content="Security &amp; Blocked IPs" Tag="Security"/>
                         <ComboBoxItem Content="File Activity ([FILE])" Tag="File"/>
+                        <ComboBoxItem Content="Server, Shares &amp; Config" Tag="ServerConfig"/>
                     </ComboBox>
                 </Grid>
 
@@ -573,7 +578,7 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="OpenSMB" FontSize="22" FontWeight="Bold" Foreground="White"/>
                                     <Border Background="#1E3A8A" CornerRadius="6" Padding="8,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AboutVersionText" Text="v1.3.0" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                        <TextBlock x:Name="AboutVersionText" Text="v1.4.5" FontSize="12" FontWeight="SemiBold" Foreground="#93C5FD"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="Easy, fast local folder sharing for Windows 10 &amp; 11 without connection limits" FontSize="13.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,2" TextWrapping="Wrap"/>

@@ -26,7 +26,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.4.0";
+    private const string AppVersion = "v1.4.5";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string CreatorProfileUrl = "https://github.com/yeasir19";
@@ -481,6 +481,8 @@ public partial class MainWindow : Window
             RebootBanner.Visibility = Visibility.Collapsed;
             SetupOverlay.Visibility = Visibility.Collapsed;
             ToolsPortDetailText.Text = msg;
+            UseOpenSmbPortBtn.IsEnabled = true;
+            UseOpenSmbPortBtn.Content = "Use OpenSMB on Port 445";
             return;
         }
 
@@ -521,6 +523,13 @@ public partial class MainWindow : Window
             : $"Free | Windows Sharing: {p445.LanmanServerStatus}";
         KpiPort445.Text = p445Text;
         ToolsPortDetailText.Text = $"Port {status.Port}: {p445Text}";
+
+        bool openSmbActiveOn445 = p445.IsOwnedByOpenSmb && status.IsRunning;
+        UseOpenSmbPortBtn.IsEnabled = !openSmbActiveOn445;
+        UseOpenSmbPortBtn.Content = openSmbActiveOn445 ? "OpenSMB Active on Port 445" : "Use OpenSMB on Port 445";
+        UseOpenSmbPortBtn.ToolTip = openSmbActiveOn445
+            ? "OpenSMB is currently active on Port 445."
+            : "Switch off built-in Windows sharing so OpenSMB can use Port 445.";
 
         SyncSessionsFlickerFree(status.ActiveSessions);
         UpdateSelectedSessionFiles();
@@ -1253,15 +1262,31 @@ public partial class MainWindow : Window
 
         filtered = filterTag switch
         {
+            "Info" => filtered.Where(l => l.Contains("[Information]", StringComparison.OrdinalIgnoreCase)),
+            "Warning" => filtered.Where(l => l.Contains("[Warning]", StringComparison.OrdinalIgnoreCase)),
+            "Error" => filtered.Where(l => l.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
+                                           l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
             "WarnError" => filtered.Where(l => l.Contains("[Warning]", StringComparison.OrdinalIgnoreCase) ||
                                                l.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
                                                l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
-            "AuthSec" => filtered.Where(l => l.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
-                                             l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
-                                             l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
-                                             l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
-                                             l.Contains("Disconnect", StringComparison.OrdinalIgnoreCase)),
+            "Auth" => filtered.Where(l => l.Contains("Incoming SMB connection", StringComparison.OrdinalIgnoreCase) ||
+                                          l.Contains("Disconnected client", StringComparison.OrdinalIgnoreCase) ||
+                                          l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
+                                          l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
+                                          l.Contains("[SMB:", StringComparison.OrdinalIgnoreCase)),
+            "Security" => filtered.Where(l => l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
+                                              l.Contains("Blocked", StringComparison.OrdinalIgnoreCase) ||
+                                              l.Contains("Failed", StringComparison.OrdinalIgnoreCase) ||
+                                              l.Contains("Denied", StringComparison.OrdinalIgnoreCase)),
             "File" => filtered.Where(l => l.Contains("[FILE]", StringComparison.OrdinalIgnoreCase)),
+            "ServerConfig" => filtered.Where(l => l.Contains("OpenSMB started", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("OpenSMB server stopped", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("Mounted share", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("Unmounted share", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("Configuration saved", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("restarting SMB", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("Named Pipe", StringComparison.OrdinalIgnoreCase) ||
+                                                  l.Contains("Initial SMB start", StringComparison.OrdinalIgnoreCase)),
             _ => filtered
         };
 

@@ -29,6 +29,7 @@ public sealed class Port445Manager
             state.OwningPid = pid;
             if (pid.HasValue)
             {
+                state.IsOwnedByOpenSmb = pid.Value == Environment.ProcessId;
                 state.OwningProcessName = pid.Value == 4
                     ? "System (Windows Kernel / srvnet)"
                     : TryGetProcessName(pid.Value);

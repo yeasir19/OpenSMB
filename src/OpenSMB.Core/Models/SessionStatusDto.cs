@@ -22,6 +22,7 @@ public sealed class ServerStatusDto
 public sealed class Port445StateDto
 {
     public bool IsPortBusy { get; set; }
+    public bool IsOwnedByOpenSmb { get; set; }
     public int? OwningPid { get; set; }
     public string OwningProcessName { get; set; } = string.Empty;
     public string LanmanServerStatus { get; set; } = "Unknown";

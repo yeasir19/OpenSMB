@@ -2,6 +2,12 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.4.5] - 2026-12-10
+
+### Added
+- **Complete Activity Log Type Filters:** Added dedicated filter options in Activity Logs for `Info Only`, `Warnings Only`, `Errors Only`, `Warnings & Errors`, `Connections & Auth`, `Security & Blocked IPs`, `File Activity ([FILE])`, and `Server, Shares & Config`.
+- **Port 445 Active Button State:** `Use OpenSMB on Port 445` in Server Settings is now automatically disabled (`OpenSMB Active on Port 445`) whenever OpenSMB is actively running on Port 445.
+
 ## [v1.4.0] - 2026-12-10
 
 ### Added

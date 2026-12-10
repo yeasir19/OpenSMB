@@ -104,4 +104,14 @@ public sealed class ServiceEngineTests : IDisposable
 
         Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(handle));
     }
+
+    [Fact]
+    public void Port445State_ReportsNotOwnedByOpenSmbOnUnusedHighPort()
+    {
+        var mgr = new Port445Manager();
+        var state = mgr.InspectPort445(64445);
+
+        Assert.False(state.IsPortBusy);
+        Assert.False(state.IsOwnedByOpenSmb);
+    }
 }
