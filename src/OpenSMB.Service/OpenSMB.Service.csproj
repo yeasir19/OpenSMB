@@ -15,7 +15,7 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
     <PackageReference Include="SMBLibrary" Version="1.5.8.1" />
     <PackageReference Include="SMBLibrary.Win32" Version="1.5.8" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
