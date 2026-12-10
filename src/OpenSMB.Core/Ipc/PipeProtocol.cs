@@ -16,6 +16,8 @@ public static class PipeCommands
     public const string StopServer = "STOP_SERVER";
     public const string FreePort445 = "FREE_PORT_445";
     public const string RestoreWindowsSharing = "RESTORE_WINDOWS_SHARING";
+    public const string DisconnectClient = "DISCONNECT_CLIENT";
+    public const string GetLogs = "GET_LOGS";
 }
 
 public sealed class PipeRequest

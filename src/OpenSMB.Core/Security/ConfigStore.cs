@@ -1,10 +1,16 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using OpenSMB.Core.Models;
 
 namespace OpenSMB.Core.Security;
 
+[SupportedOSPlatform("windows")]
 public sealed class ConfigStore
 {
+    public const int FixedSmbPort = 445;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -12,98 +18,341 @@ public sealed class ConfigStore
     };
 
     private readonly object _gate = new();
+    public string BaseDirectory { get; }
     public string ConfigFilePath { get; }
+    public string LogsDirectory { get; }
 
     public ConfigStore(string? customPath = null)
     {
         if (!string.IsNullOrWhiteSpace(customPath))
         {
             ConfigFilePath = customPath;
+            BaseDirectory = Path.GetDirectoryName(customPath) ?? AppContext.BaseDirectory;
         }
         else
         {
             var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            var dir = Path.Combine(programData, "OpenSMB");
-            ConfigFilePath = Path.Combine(dir, "config.json");
+            BaseDirectory = Path.Combine(programData, "OpenSMB");
+            ConfigFilePath = Path.Combine(BaseDirectory, "config.json");
         }
+
+        LogsDirectory = Path.Combine(BaseDirectory, "logs");
     }
 
     public AppConfig LoadOrCreateDefault()
     {
         lock (_gate)
         {
-            var dir = Path.GetDirectoryName(ConfigFilePath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
+            EnsureSecureDirectory(BaseDirectory);
+            EnsureSecureDirectory(LogsDirectory);
 
             if (!File.Exists(ConfigFilePath))
             {
                 var defaultConfig = CreateDefaultConfig();
-                Save(defaultConfig);
+                WriteSecuredFile(defaultConfig);
                 return defaultConfig;
             }
 
             var json = File.ReadAllText(ConfigFilePath);
-            return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? CreateDefaultConfig();
+            var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? CreateDefaultConfig();
+            config.Server ??= new ServerSettings();
+            config.Users ??= new List<UserConfig>();
+            config.Shares ??= new List<ShareConfig>();
+            config.Server.Port = FixedSmbPort;
+
+            bool needsMigrationSave = false;
+            foreach (var user in config.Users)
+            {
+                if (!string.IsNullOrEmpty(user.ProtectedPassword))
+                {
+                    try
+                    {
+                        user.Password = DpapiProtector.Unprotect(user.ProtectedPassword);
+                        user.HasPassword = !string.IsNullOrEmpty(user.Password);
+                    }
+                    catch
+                    {
+                        user.Password = string.Empty;
+                        user.HasPassword = false;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(user.Password))
+                {
+                    // Migrate legacy plaintext password to DPAPI
+                    user.ProtectedPassword = DpapiProtector.Protect(user.Password);
+                    user.HasPassword = true;
+                    needsMigrationSave = true;
+                }
+                else
+                {
+                    user.HasPassword = false;
+                }
+            }
+
+            if (needsMigrationSave)
+            {
+                WriteSecuredFile(config);
+            }
+            else
+            {
+                EnsureSecureFile(ConfigFilePath);
+            }
+
+            return config;
         }
     }
 
-    public void Save(AppConfig config)
+    public AppConfig Save(AppConfig incomingConfig)
     {
         lock (_gate)
         {
-            var dir = Path.GetDirectoryName(ConfigFilePath);
-            if (!string.IsNullOrEmpty(dir))
+            EnsureSecureDirectory(BaseDirectory);
+            EnsureSecureDirectory(LogsDirectory);
+
+            var existing = LoadExistingProtectedMap();
+
+            var normalized = new AppConfig
             {
-                Directory.CreateDirectory(dir);
+                Server = new ServerSettings
+                {
+                    BindAddress = string.IsNullOrWhiteSpace(incomingConfig.Server?.BindAddress)
+                        ? "0.0.0.0"
+                        : incomingConfig.Server.BindAddress.Trim(),
+                    Port = FixedSmbPort,
+                    EnableSmb1 = incomingConfig.Server?.EnableSmb1 ?? false,
+                    EnableSmb2 = incomingConfig.Server?.EnableSmb2 ?? true,
+                    EnableSmb3 = incomingConfig.Server?.EnableSmb3 ?? true,
+                    AutoFreePort445 = incomingConfig.Server?.AutoFreePort445 ?? false
+                },
+                Users = new List<UserConfig>(),
+                Shares = new List<ShareConfig>()
+            };
+
+            foreach (var u in incomingConfig.Users ?? Enumerable.Empty<UserConfig>())
+            {
+                var username = (u.Username ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(username))
+                {
+                    continue;
+                }
+
+                string protectedPwd = string.Empty;
+                string plainPwd = string.Empty;
+
+                if (!string.IsNullOrEmpty(u.Password))
+                {
+                    plainPwd = u.Password;
+                    protectedPwd = DpapiProtector.Protect(plainPwd);
+                }
+                else if (u.HasPassword && existing.TryGetValue(username, out var oldProtected) && !string.IsNullOrEmpty(oldProtected))
+                {
+                    protectedPwd = oldProtected;
+                    plainPwd = DpapiProtector.Unprotect(oldProtected);
+                }
+                else if (!string.IsNullOrEmpty(u.ProtectedPassword))
+                {
+                    protectedPwd = u.ProtectedPassword;
+                    plainPwd = DpapiProtector.Unprotect(protectedPwd);
+                }
+
+                normalized.Users.Add(new UserConfig
+                {
+                    Username = username,
+                    FullName = (u.FullName ?? string.Empty).Trim(),
+                    Password = plainPwd,
+                    ProtectedPassword = protectedPwd,
+                    HasPassword = !string.IsNullOrEmpty(plainPwd),
+                    IsEnabled = u.IsEnabled
+                });
             }
 
-            var tmpPath = ConfigFilePath + ".tmp";
-            var json = JsonSerializer.Serialize(config, JsonOptions);
-            File.WriteAllText(tmpPath, json);
-            File.Move(tmpPath, ConfigFilePath, overwrite: true);
+            foreach (var s in incomingConfig.Shares ?? Enumerable.Empty<ShareConfig>())
+            {
+                var name = (s.Name ?? string.Empty).Trim();
+                var path = (s.LocalPath ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(path))
+                {
+                    continue;
+                }
+
+                normalized.Shares.Add(new ShareConfig
+                {
+                    Name = name,
+                    LocalPath = path,
+                    ReadOnlyUsers = (s.ReadOnlyUsers ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    ReadWriteUsers = (s.ReadWriteUsers ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    AllowAllAuthenticatedRead = s.AllowAllAuthenticatedRead,
+                    AllowAllAuthenticatedWrite = s.AllowAllAuthenticatedWrite,
+                    IsEnabled = s.IsEnabled
+                });
+            }
+
+            WriteSecuredFile(normalized);
+            return normalized;
+        }
+    }
+
+    public static AppConfig SanitizeForClient(AppConfig source)
+    {
+        return new AppConfig
+        {
+            Server = new ServerSettings
+            {
+                BindAddress = source.Server.BindAddress,
+                Port = FixedSmbPort,
+                EnableSmb1 = source.Server.EnableSmb1,
+                EnableSmb2 = source.Server.EnableSmb2,
+                EnableSmb3 = source.Server.EnableSmb3,
+                AutoFreePort445 = source.Server.AutoFreePort445
+            },
+            Users = source.Users.Select(u => new UserConfig
+            {
+                Username = u.Username,
+                FullName = u.FullName,
+                Password = string.Empty,
+                ProtectedPassword = string.Empty,
+                HasPassword = u.HasPassword || !string.IsNullOrEmpty(u.Password) || !string.IsNullOrEmpty(u.ProtectedPassword),
+                IsEnabled = u.IsEnabled
+            }).ToList(),
+            Shares = source.Shares.Select(s => new ShareConfig
+            {
+                Name = s.Name,
+                LocalPath = s.LocalPath,
+                ReadOnlyUsers = new List<string>(s.ReadOnlyUsers),
+                ReadWriteUsers = new List<string>(s.ReadWriteUsers),
+                AllowAllAuthenticatedRead = s.AllowAllAuthenticatedRead,
+                AllowAllAuthenticatedWrite = s.AllowAllAuthenticatedWrite,
+                IsEnabled = s.IsEnabled
+            }).ToList()
+        };
+    }
+
+    private Dictionary<string, string> LoadExistingProtectedMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(ConfigFilePath))
+        {
+            return map;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(ConfigFilePath);
+            var existing = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+            if (existing?.Users is null) return map;
+
+            foreach (var u in existing.Users)
+            {
+                if (string.IsNullOrWhiteSpace(u.Username)) continue;
+                if (!string.IsNullOrEmpty(u.ProtectedPassword))
+                {
+                    map[u.Username] = u.ProtectedPassword;
+                }
+                else if (!string.IsNullOrEmpty(u.Password))
+                {
+                    map[u.Username] = DpapiProtector.Protect(u.Password);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed prior file; incoming save will overwrite cleanly.
+        }
+
+        return map;
+    }
+
+    private void WriteSecuredFile(AppConfig inMemoryConfig)
+    {
+        // Never write plaintext Password property to disk
+        var diskConfig = new AppConfig
+        {
+            Server = inMemoryConfig.Server,
+            Users = inMemoryConfig.Users.Select(u => new UserConfig
+            {
+                Username = u.Username,
+                FullName = u.FullName,
+                Password = string.Empty,
+                ProtectedPassword = string.IsNullOrEmpty(u.ProtectedPassword) && !string.IsNullOrEmpty(u.Password)
+                    ? DpapiProtector.Protect(u.Password)
+                    : u.ProtectedPassword,
+                HasPassword = u.HasPassword || !string.IsNullOrEmpty(u.Password) || !string.IsNullOrEmpty(u.ProtectedPassword),
+                IsEnabled = u.IsEnabled
+            }).ToList(),
+            Shares = inMemoryConfig.Shares
+        };
+
+        var tmpPath = ConfigFilePath + ".tmp";
+        var json = JsonSerializer.Serialize(diskConfig, JsonOptions);
+        File.WriteAllText(tmpPath, json);
+        EnsureSecureFile(tmpPath);
+        File.Move(tmpPath, ConfigFilePath, overwrite: true);
+        EnsureSecureFile(ConfigFilePath);
+    }
+
+    public static void EnsureSecureDirectory(string directoryPath)
+    {
+        var dirInfo = Directory.CreateDirectory(directoryPath);
+        try
+        {
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(
+                admins,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                system,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            dirInfo.SetAccessControl(security);
+        }
+        catch
+        {
+            // Best effort if running unprivileged in unit tests
+        }
+    }
+
+    private static void EnsureSecureFile(string filePath)
+    {
+        try
+        {
+            var fileInfo = new FileInfo(filePath);
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+            fileInfo.SetAccessControl(security);
+        }
+        catch
+        {
+            // Best effort if running unprivileged
         }
     }
 
     private static AppConfig CreateDefaultConfig()
     {
-        var defaultShareDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
-            "OpenSMB_Public");
-
         return new AppConfig
         {
             Server = new ServerSettings
             {
                 BindAddress = "0.0.0.0",
-                Port = 445,
+                Port = FixedSmbPort,
                 EnableSmb1 = false,
                 EnableSmb2 = true,
                 EnableSmb3 = true,
                 AutoFreePort445 = false
             },
-            Users =
-            {
-                new UserConfig
-                {
-                    Username = "admin",
-                    Password = "ChangeMe123!",
-                    IsEnabled = true
-                }
-            },
-            Shares =
-            {
-                new ShareConfig
-                {
-                    Name = "Public",
-                    LocalPath = defaultShareDir,
-                    AllowAllAuthenticatedRead = true,
-                    AllowAllAuthenticatedWrite = true,
-                    IsEnabled = true
-                }
-            }
+            Users = new List<UserConfig>(),
+            Shares = new List<ShareConfig>()
         };
     }
 }

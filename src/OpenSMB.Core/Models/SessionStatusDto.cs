@@ -3,8 +3,10 @@ namespace OpenSMB.Core.Models;
 public sealed class ServerStatusDto
 {
     public bool IsRunning { get; set; }
+    public bool NeedsInitialSetup { get; set; }
     public int Port { get; set; } = 445;
     public string BindAddress { get; set; } = "0.0.0.0";
+    public string MachineName { get; set; } = Environment.MachineName;
     public string LastError { get; set; } = string.Empty;
     public DateTimeOffset? StartedAtUtc { get; set; }
     public Port445StateDto Port445 { get; set; } = new();
@@ -25,6 +27,7 @@ public sealed class Port445StateDto
 public sealed class ActiveSessionDto
 {
     public string ClientEndPoint { get; set; } = string.Empty;
+    public string MachineName { get; set; } = string.Empty;
     public string Username { get; set; } = string.Empty;
     public string Dialect { get; set; } = string.Empty;
     public DateTime CreationTimeUtc { get; set; }

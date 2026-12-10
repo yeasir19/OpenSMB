@@ -7,6 +7,7 @@
     <AssemblyName>OpenSMB.Service</AssemblyName>
     <RootNamespace>OpenSMB.Service</RootNamespace>
     <ApplicationIcon>..\..\assets\OpenSMB.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

@@ -7,7 +7,9 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using OpenSMB.Core.Ipc;
 using OpenSMB.Core.Models;
+using OpenSMB.Core.Security;
 using OpenSMB.Service.Engine;
+using OpenSMB.Service.Logging;
 
 namespace OpenSMB.Service.Ipc;
 
@@ -16,15 +18,18 @@ public sealed class NamedPipeControlServer
 {
     private readonly OpenSmbServerEngine _engine;
     private readonly Port445Manager _port445Manager;
+    private readonly InMemoryLogBuffer _logBuffer;
     private readonly ILogger<NamedPipeControlServer> _logger;
 
     public NamedPipeControlServer(
         OpenSmbServerEngine engine,
         Port445Manager port445Manager,
+        InMemoryLogBuffer logBuffer,
         ILogger<NamedPipeControlServer> logger)
     {
         _engine = engine;
         _port445Manager = port445Manager;
+        _logBuffer = logBuffer;
         _logger = logger;
     }
 
@@ -106,7 +111,7 @@ public sealed class NamedPipeControlServer
                 return PipeResponse.Ok(_engine.GetStatus());
 
             case PipeCommands.GetConfig:
-                return PipeResponse.Ok(_engine.GetConfig());
+                return PipeResponse.Ok(ConfigStore.SanitizeForClient(_engine.GetConfig()));
 
             case PipeCommands.SaveConfigAndReload:
                 if (string.IsNullOrWhiteSpace(request.PayloadJson))
@@ -126,14 +131,46 @@ public sealed class NamedPipeControlServer
                 return stop.Success ? PipeResponse.Ok(_engine.GetStatus(), stop.Message) : PipeResponse.Fail(stop.Message);
 
             case PipeCommands.FreePort445:
-                _engine.Stop();
-                var freed = _port445Manager.FreePort445(_engine.GetConfig().Server.Port);
+                var wasRunning = _engine.IsRunning;
+                var currentPortState = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort);
+                bool ownedBySelf = wasRunning && currentPortState.OwningPid == Environment.ProcessId;
+
+                if (wasRunning && !ownedBySelf)
+                {
+                    _engine.Stop();
+                }
+
+                var freed = _port445Manager.FreePort445(ConfigStore.FixedSmbPort);
+                if (ownedBySelf)
+                {
+                    return freed.Success ? PipeResponse.Ok(freed.State, freed.Message) : PipeResponse.Fail(freed.Message);
+                }
+
+                if (freed.Success && wasRunning)
+                {
+                    var restarted = _engine.Start();
+                    var msg = restarted.Success
+                        ? $"{freed.Message} OpenSMB server resumed."
+                        : $"{freed.Message} (Server could not restart: {restarted.Message})";
+                    return PipeResponse.Ok(freed.State, msg);
+                }
+
                 return freed.Success ? PipeResponse.Ok(freed.State, freed.Message) : PipeResponse.Fail(freed.Message);
 
             case PipeCommands.RestoreWindowsSharing:
                 _engine.Stop();
                 var restored = _port445Manager.RestoreWindowsSharing();
                 return restored.Success ? PipeResponse.Ok(restored.State, restored.Message) : PipeResponse.Fail(restored.Message);
+
+            case PipeCommands.DisconnectClient:
+                if (string.IsNullOrWhiteSpace(request.PayloadJson))
+                    return PipeResponse.Fail("Missing client endpoint.");
+                var endpoint = JsonSerializer.Deserialize<string>(request.PayloadJson) ?? request.PayloadJson;
+                var disc = _engine.DisconnectClient(endpoint);
+                return disc.Success ? PipeResponse.Ok(_engine.GetStatus(), disc.Message) : PipeResponse.Fail(disc.Message);
+
+            case PipeCommands.GetLogs:
+                return PipeResponse.Ok(_logBuffer.GetRecentLines());
 
             default:
                 return PipeResponse.Fail($"Unknown command: {request.Command}");

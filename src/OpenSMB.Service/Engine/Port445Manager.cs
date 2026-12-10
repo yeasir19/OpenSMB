@@ -32,6 +32,13 @@ public sealed class Port445Manager
                 state.OwningProcessName = pid.Value == 4
                     ? "System (Windows Kernel / srvnet)"
                     : TryGetProcessName(pid.Value);
+
+                if (pid.Value == 4 &&
+                    (string.Equals(state.LanmanServerStatus, "Stopped", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(state.LanmanServerStatus, "StopPending", StringComparison.OrdinalIgnoreCase)))
+                {
+                    state.RequiresRebootToFreePort = true;
+                }
             }
         }
 
@@ -75,6 +82,11 @@ public sealed class Port445Manager
                     "LanmanServer stopped, but Windows kernel (PID 4 / srvnet) still holds Port 445. Reboot once to release it completely.",
                     state
                 );
+            }
+
+            if (state.IsPortBusy && state.OwningPid == Environment.ProcessId)
+            {
+                return (true, $"OpenSMB is running on Port {port} and Firewall rule is active.", state);
             }
 
             return (true, $"Port {port} is free and Firewall rule is active.", state);

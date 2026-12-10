@@ -21,6 +21,8 @@ public sealed class OpenSmbServerEngine : IDisposable
     private readonly object _sync = new();
 
     private SMBServer? _server;
+    private SMBShareCollection? _activeShares;
+    private readonly Dictionary<string, string> _mountedSharePaths = new(StringComparer.OrdinalIgnoreCase);
     private AppConfig _currentConfig;
     private bool _isRunning;
     private DateTimeOffset? _startedAtUtc;
@@ -37,11 +39,23 @@ public sealed class OpenSmbServerEngine : IDisposable
         _currentConfig = _configStore.LoadOrCreateDefault();
     }
 
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _isRunning;
+            }
+        }
+    }
+
     public AppConfig GetConfig()
     {
         lock (_sync)
         {
-            return _configStore.LoadOrCreateDefault();
+            _currentConfig = _configStore.LoadOrCreateDefault();
+            return _currentConfig;
         }
     }
 
@@ -57,12 +71,25 @@ public sealed class OpenSmbServerEngine : IDisposable
             _currentConfig = _configStore.LoadOrCreateDefault();
             var settings = _currentConfig.Server;
 
+            if (!_currentConfig.Users.Any(u => u.IsEnabled && !string.IsNullOrEmpty(u.Password)))
+            {
+                _lastError = "Initial setup required: create at least one enabled user account before starting.";
+                _logger.LogWarning("{Message}", _lastError);
+                return (false, _lastError);
+            }
+
+            if (!settings.EnableSmb1 && !settings.EnableSmb2 && !settings.EnableSmb3)
+            {
+                _lastError = "At least one SMB dialect (SMB2 or SMB3) must be enabled.";
+                return (false, _lastError);
+            }
+
             if (settings.AutoFreePort445)
             {
-                var portState = _port445Manager.InspectPort445(settings.Port);
+                var portState = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort);
                 if (portState.IsPortBusy && portState.OwningPid != Environment.ProcessId)
                 {
-                    var freeResult = _port445Manager.FreePort445(settings.Port);
+                    var freeResult = _port445Manager.FreePort445(ConfigStore.FixedSmbPort);
                     if (!freeResult.Success)
                     {
                         _lastError = freeResult.Message;
@@ -74,19 +101,32 @@ public sealed class OpenSmbServerEngine : IDisposable
 
             try
             {
-                var authProvider = new IndependentNTLMAuthenticationProvider(GetUserPassword);
+                var authProvider = new IndependentNTLMAuthenticationProvider(
+                    GetUserPassword,
+                    maxLoginAttemptsInWindow: 10,
+                    loginWindowDuration: TimeSpan.FromMinutes(5));
                 var gssProvider = new GSSProvider(authProvider);
 
-                var shares = BuildShares(_currentConfig.Shares);
+                _activeShares = BuildShares(_currentConfig.Shares);
                 var bindIp = IPAddress.TryParse(settings.BindAddress, out var parsedIp)
                     ? parsedIp
                     : IPAddress.Any;
 
-                _server = new SMBServer(shares, gssProvider);
+                _server = new SMBServer(_activeShares, gssProvider);
+                _server.ConnectionRequested += (_, args) =>
+                {
+                    _logger.LogInformation("Incoming SMB connection from {RemoteEndPoint}", args.IPEndPoint);
+                };
                 _server.LogEntryAdded += (_, entry) =>
                 {
                     var sev = entry.Severity.ToString();
                     if (sev is "Error" or "Critical" or "Warning")
+                    {
+                        _logger.LogWarning("[SMB:{Severity}] {Source}: {Message}", sev, entry.Source, entry.Message);
+                    }
+                    else if (entry.Source.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
+                             entry.Message.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
+                             entry.Message.Contains("Failed", StringComparison.OrdinalIgnoreCase))
                     {
                         _logger.LogInformation("[SMB:{Severity}] {Source}: {Message}", sev, entry.Source, entry.Message);
                     }
@@ -96,16 +136,17 @@ public sealed class OpenSmbServerEngine : IDisposable
                     bindIp,
                     SMBTransportType.DirectTCPTransport,
                     settings.EnableSmb1,
-                    settings.EnableSmb2 || settings.EnableSmb3
+                    settings.EnableSmb2,
+                    settings.EnableSmb3
                 );
 
                 _isRunning = true;
                 _startedAtUtc = DateTimeOffset.UtcNow;
                 _lastError = string.Empty;
 
-                _port445Manager.EnsureFirewallRule(settings.Port);
+                _port445Manager.EnsureFirewallRule(ConfigStore.FixedSmbPort);
 
-                var msg = $"OpenSMB started on {bindIp}:{settings.Port} with {shares.Count} share(s).";
+                var msg = $"OpenSMB started on {bindIp}:{ConfigStore.FixedSmbPort} with {_activeShares.Count} share(s).";
                 _logger.LogInformation("{Message}", msg);
                 return (true, msg);
             }
@@ -113,8 +154,10 @@ public sealed class OpenSmbServerEngine : IDisposable
             {
                 _isRunning = false;
                 _server = null;
+                _activeShares = null;
+                _mountedSharePaths.Clear();
                 _lastError = ex.Message;
-                _logger.LogError(ex, "Failed to start OpenSMB server on port {Port}", settings.Port);
+                _logger.LogError(ex, "Failed to start OpenSMB server on port {Port}", ConfigStore.FixedSmbPort);
                 return (false, $"Start failed: {ex.Message}");
             }
         }
@@ -140,6 +183,8 @@ public sealed class OpenSmbServerEngine : IDisposable
             finally
             {
                 _server = null;
+                _activeShares = null;
+                _mountedSharePaths.Clear();
                 _isRunning = false;
                 _startedAtUtc = null;
             }
@@ -153,16 +198,68 @@ public sealed class OpenSmbServerEngine : IDisposable
     {
         lock (_sync)
         {
-            _configStore.Save(updatedConfig);
-            _currentConfig = updatedConfig;
+            var previousServer = _currentConfig.Server;
+            var saved = _configStore.Save(updatedConfig);
+            _currentConfig = saved;
 
-            if (!_isRunning)
+            if (!_isRunning || _server is null || _activeShares is null)
             {
                 return (true, "Configuration saved.");
             }
 
-            Stop();
-            return Start();
+            if (!saved.Users.Any(u => u.IsEnabled && !string.IsNullOrEmpty(u.Password)))
+            {
+                Stop();
+                _lastError = "Server stopped because no enabled user accounts remain.";
+                return (true, "Configuration saved. Server stopped because no enabled users remain.");
+            }
+
+            bool networkSettingsChanged =
+                !string.Equals(previousServer.BindAddress, saved.Server.BindAddress, StringComparison.OrdinalIgnoreCase) ||
+                previousServer.EnableSmb1 != saved.Server.EnableSmb1 ||
+                previousServer.EnableSmb2 != saved.Server.EnableSmb2 ||
+                previousServer.EnableSmb3 != saved.Server.EnableSmb3;
+
+            if (networkSettingsChanged)
+            {
+                _logger.LogInformation("Network or SMB dialect settings changed; restarting SMB listener.");
+                Stop();
+                return Start();
+            }
+
+            // Hot-apply Users & Shares without interrupting active TCP connections!
+            SyncSharesLive(saved.Shares);
+            _lastError = string.Empty;
+            _logger.LogInformation("Configuration saved and applied live without restarting SMB server.");
+            return (true, "Saved and applied live (no restart needed).");
+        }
+    }
+
+    public (bool Success, string Message) DisconnectClient(string clientEndPoint)
+    {
+        lock (_sync)
+        {
+            if (!_isRunning || _server is null)
+            {
+                return (false, "Server is not running.");
+            }
+
+            if (!IPEndPoint.TryParse(clientEndPoint.Trim(), out var ep))
+            {
+                return (false, $"Invalid client endpoint: {clientEndPoint}");
+            }
+
+            try
+            {
+                _server.TerminateConnection(ep);
+                _logger.LogInformation("Disconnected client {ClientEndPoint} by administrator request.", ep);
+                return (true, $"Disconnected {ep}.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to disconnect client {ClientEndPoint}", ep);
+                return (false, $"Disconnect failed: {ex.Message}");
+            }
         }
     }
 
@@ -174,11 +271,13 @@ public sealed class OpenSmbServerEngine : IDisposable
             var status = new ServerStatusDto
             {
                 IsRunning = _isRunning,
-                Port = settings.Port,
+                NeedsInitialSetup = _currentConfig.Users.Count == 0,
+                Port = ConfigStore.FixedSmbPort,
                 BindAddress = settings.BindAddress,
+                MachineName = Environment.MachineName,
                 LastError = _lastError,
                 StartedAtUtc = _startedAtUtc,
-                Port445 = _port445Manager.InspectPort445(settings.Port),
+                Port445 = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort),
                 ShareCount = _currentConfig.Shares.Count(s => s.IsEnabled),
                 UserCount = _currentConfig.Users.Count(u => u.IsEnabled)
             };
@@ -194,6 +293,7 @@ public sealed class OpenSmbServerEngine : IDisposable
                         status.ActiveSessions.Add(new ActiveSessionDto
                         {
                             ClientEndPoint = s.ClientEndPoint?.ToString() ?? "Unknown",
+                            MachineName = s.MachineName ?? string.Empty,
                             Username = string.IsNullOrEmpty(s.UserName) ? "(Anonymous)" : s.UserName,
                             Dialect = s.Dialect.ToString(),
                             CreationTimeUtc = s.CreationDT.ToUniversalTime(),
@@ -217,19 +317,26 @@ public sealed class OpenSmbServerEngine : IDisposable
         var results = new List<string>();
         try
         {
-            var type = session.GetType();
-            object? raw = type.GetProperty("OpenFiles")?.GetValue(session)
-                          ?? type.GetMethod("GetOpenFiles")?.Invoke(session, null);
-
-            if (raw is IEnumerable enumerable)
+            if (session.OpenFiles is IEnumerable enumerable)
             {
                 foreach (var item in enumerable)
                 {
-                    if (item is null) continue;
-                    var itemType = item.GetType();
-                    var shareName = itemType.GetProperty("ShareName")?.GetValue(item)?.ToString() ?? string.Empty;
-                    var path = itemType.GetProperty("Path")?.GetValue(item)?.ToString() ?? item.ToString() ?? string.Empty;
-                    results.Add(string.IsNullOrEmpty(shareName) ? path : $"{shareName}{path}");
+                    if (item is OpenFileInformation openFile)
+                    {
+                        var share = (openFile.ShareName ?? string.Empty).Trim();
+                        var relPath = (openFile.Path ?? string.Empty).TrimStart('\\', '/');
+                        var displayPath = string.IsNullOrEmpty(share)
+                            ? (string.IsNullOrEmpty(relPath) ? "(Root)" : relPath)
+                            : (string.IsNullOrEmpty(relPath) ? $"\\{share}" : $"\\{share}\\{relPath}");
+                        results.Add(displayPath);
+                    }
+                    else if (item is not null)
+                    {
+                        var itemType = item.GetType();
+                        var shareName = (itemType.GetProperty("ShareName")?.GetValue(item) ?? itemType.GetField("ShareName")?.GetValue(item))?.ToString() ?? string.Empty;
+                        var path = (itemType.GetProperty("Path")?.GetValue(item) ?? itemType.GetField("Path")?.GetValue(item))?.ToString() ?? item.ToString() ?? string.Empty;
+                        results.Add(string.IsNullOrEmpty(shareName) ? path : $"\\{shareName}\\{path.TrimStart('\\', '/')}");
+                    }
                 }
             }
         }
@@ -243,45 +350,113 @@ public sealed class OpenSmbServerEngine : IDisposable
 
     private string? GetUserPassword(string userName)
     {
-        var user = _currentConfig.Users.FirstOrDefault(
+        var snapshot = _currentConfig;
+        var user = snapshot.Users.FirstOrDefault(
             u => u.IsEnabled && string.Equals(u.Username, userName, StringComparison.OrdinalIgnoreCase));
-        return user?.Password;
+        return string.IsNullOrEmpty(user?.Password) ? null : user.Password;
     }
 
     private SMBShareCollection BuildShares(IEnumerable<ShareConfig> shareConfigs)
     {
         var shares = new SMBShareCollection();
+        _mountedSharePaths.Clear();
 
         foreach (var cfg in shareConfigs.Where(s => s.IsEnabled))
         {
-            if (string.IsNullOrWhiteSpace(cfg.Name) || string.IsNullOrWhiteSpace(cfg.LocalPath))
+            var share = CreateFileSystemShare(cfg, out var normalizedPath);
+            if (share is null) continue;
+
+            shares.Add(share);
+            _mountedSharePaths[share.Name] = normalizedPath;
+            _logger.LogInformation("Mounted share '{ShareName}' -> '{LocalPath}'", share.Name, normalizedPath);
+        }
+
+        return shares;
+    }
+
+    private void SyncSharesLive(IEnumerable<ShareConfig> shareConfigs)
+    {
+        if (_activeShares is null) return;
+
+        var desired = new Dictionary<string, (ShareConfig Config, string NormalizedPath)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cfg in shareConfigs.Where(s => s.IsEnabled))
+        {
+            var normalizedPath = NormalizePath(cfg.LocalPath);
+            if (string.IsNullOrWhiteSpace(cfg.Name) || string.IsNullOrEmpty(normalizedPath))
             {
                 continue;
             }
 
-            var shareName = cfg.Name.Trim();
-            var normalizedPath = Path.GetFullPath(cfg.LocalPath.Trim()).TrimEnd('\\', '/');
-            if (normalizedPath.Length == 2 && normalizedPath[1] == ':')
-            {
-                normalizedPath += "\\";
-            }
-
-            Directory.CreateDirectory(normalizedPath);
-
-            var ntFileStore = new NTDirectoryFileSystem(normalizedPath);
-            var share = new FileSystemShare(shareName, ntFileStore);
-
-            var capturedCfg = cfg;
-            share.AccessRequested += (_, args) =>
-            {
-                args.Allow = EvaluateAccess(capturedCfg, args.UserName, args.RequestedAccess);
-            };
-
-            shares.Add(share);
-            _logger.LogInformation("Mounted share '{ShareName}' -> '{LocalPath}'", shareName, normalizedPath);
+            desired[cfg.Name.Trim()] = (cfg, normalizedPath);
         }
 
-        return shares;
+        lock (_activeShares)
+        {
+            // Remove disabled, deleted, or path-changed shares
+            for (int i = _activeShares.Count - 1; i >= 0; i--)
+            {
+                var existing = _activeShares[i];
+                if (!desired.TryGetValue(existing.Name, out var target) ||
+                    !_mountedSharePaths.TryGetValue(existing.Name, out var mountedPath) ||
+                    !string.Equals(mountedPath, target.NormalizedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeShares.RemoveAt(i);
+                    _mountedSharePaths.Remove(existing.Name);
+                    _logger.LogInformation("Unmounted share '{ShareName}' live.", existing.Name);
+                }
+            }
+
+            // Add new or path-updated shares
+            foreach (var (name, target) in desired)
+            {
+                if (!_mountedSharePaths.ContainsKey(name))
+                {
+                    var share = CreateFileSystemShare(target.Config, out var normalizedPath);
+                    if (share is not null)
+                    {
+                        _activeShares.Add(share);
+                        _mountedSharePaths[share.Name] = normalizedPath;
+                        _logger.LogInformation("Mounted share '{ShareName}' -> '{LocalPath}' live.", share.Name, normalizedPath);
+                    }
+                }
+            }
+        }
+    }
+
+    private FileSystemShare? CreateFileSystemShare(ShareConfig cfg, out string normalizedPath)
+    {
+        normalizedPath = NormalizePath(cfg.LocalPath);
+        if (string.IsNullOrWhiteSpace(cfg.Name) || string.IsNullOrEmpty(normalizedPath))
+        {
+            return null;
+        }
+
+        var shareName = cfg.Name.Trim();
+        Directory.CreateDirectory(normalizedPath);
+
+        var ntFileStore = new NTDirectoryFileSystem(normalizedPath);
+        var share = new FileSystemShare(shareName, ntFileStore);
+
+        share.AccessRequested += (_, args) =>
+        {
+            // Dynamically evaluate latest ShareConfig so permission/toggle edits apply live without restart
+            var latestShare = _currentConfig.Shares.FirstOrDefault(
+                s => s.IsEnabled && string.Equals(s.Name.Trim(), shareName, StringComparison.OrdinalIgnoreCase));
+            args.Allow = latestShare is not null && EvaluateAccess(latestShare, args.UserName, args.RequestedAccess);
+        };
+
+        return share;
+    }
+
+    private static string NormalizePath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
+        var normalizedPath = Path.GetFullPath(rawPath.Trim()).TrimEnd('\\', '/');
+        if (normalizedPath.Length == 2 && normalizedPath[1] == ':')
+        {
+            normalizedPath += "\\";
+        }
+        return normalizedPath;
     }
 
     private static bool EvaluateAccess(ShareConfig share, string userName, FileAccess requestedAccess)

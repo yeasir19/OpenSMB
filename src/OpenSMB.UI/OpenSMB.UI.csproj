@@ -11,6 +11,7 @@
     <RootNamespace>OpenSMB.UI</RootNamespace>
     <ApplicationIcon>..\..\assets\OpenSMB.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

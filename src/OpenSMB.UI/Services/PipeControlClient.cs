@@ -61,4 +61,16 @@ public sealed class PipeControlClient
             return (false, null, resp.Message);
         return (true, JsonSerializer.Deserialize<AppConfig>(resp.PayloadJson), resp.Message);
     }
+
+    public async Task<(bool Ok, List<string> Lines, string Message)> GetLogsAsync()
+    {
+        var resp = await SendCommandAsync(PipeCommands.GetLogs);
+        if (!resp.Success || string.IsNullOrWhiteSpace(resp.PayloadJson))
+            return (false, new List<string>(), resp.Message);
+        var lines = JsonSerializer.Deserialize<List<string>>(resp.PayloadJson) ?? new List<string>();
+        return (true, lines, resp.Message);
+    }
+
+    public Task<PipeResponse> DisconnectClientAsync(string clientEndPoint) =>
+        SendCommandAsync(PipeCommands.DisconnectClient, clientEndPoint);
 }

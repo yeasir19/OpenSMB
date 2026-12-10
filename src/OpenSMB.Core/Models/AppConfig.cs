@@ -22,8 +22,26 @@ public sealed class ServerSettings
 public sealed class UserConfig
 {
     public string Username { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Transient plaintext password used only in-memory by the server or when submitting a password change from the UI.
+    /// Never persisted to disk or returned from GetConfig.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public string Password { get; set; } = string.Empty;
+
+    /// <summary>
+    /// DPAPI-encrypted password stored on disk in config.json.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string ProtectedPassword { get; set; } = string.Empty;
+
+    public bool HasPassword { get; set; }
     public bool IsEnabled { get; set; } = true;
+
+    [JsonIgnore]
+    public string PasswordDisplay => HasPassword ? "Saved securely" : "Not Set";
 }
 
 public sealed class ShareConfig
@@ -37,8 +55,23 @@ public sealed class ShareConfig
     public bool IsEnabled { get; set; } = true;
 
     [JsonIgnore]
-    public string SummaryAccess =>
-        AllowAllAuthenticatedWrite ? "All Users (Read/Write)" :
-        AllowAllAuthenticatedRead ? "All Users (Read) + Explicit Writers" :
-        $"R:{ReadOnlyUsers.Count} / RW:{ReadWriteUsers.Count}";
+    public string SummaryAccess
+    {
+        get
+        {
+            if (AllowAllAuthenticatedWrite)
+            {
+                return "All Users (Read/Write)";
+            }
+
+            if (AllowAllAuthenticatedRead)
+            {
+                return ReadWriteUsers.Count > 0
+                    ? $"All Users (Read) + {ReadWriteUsers.Count} RW"
+                    : "All Users (Read-Only)";
+            }
+
+            return $"Custom (R:{ReadOnlyUsers.Count} / RW:{ReadWriteUsers.Count})";
+        }
+    }
 }

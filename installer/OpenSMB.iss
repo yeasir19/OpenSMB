@@ -2,7 +2,7 @@
 ; Supports Fresh Install (asks Port 445 permission) AND Smart Seamless Upgrade (auto-closes app & preserves settings)
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"
@@ -18,6 +18,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+LicenseFile=..\LICENSE
 SetupIconFile=..\assets\OpenSMB.ico
 UninstallDisplayIcon={app}\UI\{#MyAppExeName}
 OutputDir=..\dist
@@ -43,6 +44,8 @@ Source: "..\publish\UI\*"; DestDir: "{app}\UI"; Flags: ignoreversion recursesubd
 Source: "..\scripts\Free-Port445.ps1"; DestDir: "{app}\Scripts"; Flags: ignoreversion
 Source: "..\scripts\Restore-WindowsSharing.ps1"; DestDir: "{app}\Scripts"; Flags: ignoreversion
 Source: "..\assets\OpenSMB.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\UI\{#MyAppExeName}"; IconFilename: "{app}\Assets\OpenSMB.ico"
@@ -52,11 +55,12 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\UI\{#MyAppExeName}"; IconFi
 ; Fresh Install: run Free-Port445.ps1 if user approved
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Scripts\Free-Port445.ps1"""; StatusMsg: "Freeing TCP Port 445 and configuring Windows Firewall..."; Flags: runhidden waituntilterminated; Tasks: freeport445
 
-; Fresh Install OR Upgrade: register/update and start OpenSMBService
+; Fresh Install OR Upgrade: register/update, configure crash recovery, and start OpenSMBService
 Filename: "sc.exe"; Parameters: "stop OpenSMBService"; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 Filename: "sc.exe"; Parameters: "delete OpenSMBService"; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 Filename: "sc.exe"; Parameters: "create OpenSMBService binPath= ""\""{app}\Service\OpenSMB.Service.exe\"""" start= auto DisplayName= ""OpenSMB File Server"""; StatusMsg: "Configuring OpenSMB Windows Service..."; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 Filename: "sc.exe"; Parameters: "description OpenSMBService ""OpenSMB Unlimited Local SMB2/3 File Server"""; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
+Filename: "sc.exe"; Parameters: "failure OpenSMBService reset= 86400 actions= restart/5000/restart/5000/restart/5000"; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 Filename: "sc.exe"; Parameters: "start OpenSMBService"; StatusMsg: "Starting OpenSMB Service..."; Flags: runhidden waituntilterminated; Check: ShouldConfigureService
 
 ; Launch Dashboard cleanly with UAC elevation support (shellexec prevents error 740)
@@ -137,6 +141,23 @@ begin
     if Exec('powershell.exe', '-NoProfile -Command "if (Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq 4 }) { exit 0 } else { exit 1 }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       Port445StillBusyBySystem := (ResultCode = 0);
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  begin
+    DataDir := ExpandConstant('{commonappdata}\OpenSMB');
+    if DirExists(DataDir) then
+    begin
+      if MsgBox('Do you also want to delete saved OpenSMB configuration, encrypted user accounts, and logs?' + #13#10 + DataDir, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      begin
+        DelTree(DataDir, True, True, True);
+      end;
     end;
   end;
 end;
