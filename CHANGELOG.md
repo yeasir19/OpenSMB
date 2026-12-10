@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to **OpenSMB** are documented in this file.
+
+## [v1.4.0] - 2026-12-10
+
+### Added
+- **IP Access Control:** Allowlist or Blocklist by single IP address or CIDR subnet (e.g. `192.168.1.0/24`), applied live without restarting the server.
+- **Live Transfer Throughput & File Audit:** Real-time Read/Write speed (`KB/s` / `MB/s`) and Total Sent/Received counters on the Dashboard, plus `[FILE]` audit logs for file creation, overwrite, deletion, and rename.
+- **Idle Connection Timeout:** Configurable inactivity timeout (`Never`, `15m`, `30m`, `60m`, `120m`) in Server Settings.
+- **Search & Log Filters:** Live search across Shared Folders and Users & Access, plus keyword and category filtering in Activity Logs.
+- **Rich Open Files Info:** Displays `Read`/`Write` access mode and open duration per open file handle in Sessions.
+- **Tray Autostart:** Option to launch OpenSMB minimized in the System Tray on Windows startup (`--minimized`).
+- **Slim Installer Variant:** Added framework-dependent `OpenSMB-Setup-Slim.exe` (`3.20 MB`) alongside standalone `OpenSMB-Setup.exe` (`69.62 MB`).
+- **Tests & CI/CD:** Added `tests/OpenSMB.Tests` (19 xUnit tests) and GitHub Actions CI + tag-based Release workflows.
+
+### Fixed
+- Handled unelevated ACL directory creation safely in `ConfigStore.EnsureSecureDirectory` during non-admin test runs.
+
+## [v1.3.0] - 2026-12-10
+
+### Added
+- **DPAPI Credential Encryption & Strict ACLs:** Passwords are encrypted at rest using Windows DPAPI (`LocalMachine`) in `%ProgramData%\OpenSMB\config.json` with `SYSTEM` + `Administrators` NTFS permissions, and stripped from IPC responses.
+- **First-Run Setup Wizard:** Removed default `admin` / `ChangeMe123!` credentials and open `Public` share; guided initial account creation on first launch.
+- **NTLM Rate Limiting:** Built-in brute-force protection (`10` attempts per `5` minutes).
+- **Per-User Share Permissions:** Added per-user `No Access` / `Read-Only` / `Read & Write` policy editor.
+- **Zero-Reload Live Updates:** User, share, and permission edits apply live without dropping active client sessions.
+- **Dedicated Sessions & Activity Logs Pages:** Added client disconnect button, open file paths, rolling daily logs, and sanitized diagnostics ZIP export.
+- **In-App GitHub Updater:** Automatic update check with Skip, Remind Later, One-Click Update, and SHA-256 verification.
+- **Licensing & Size Optimization:** Added MIT `LICENSE`, `THIRD-PARTY-NOTICES.md` (`LGPL-3.0-or-later` compliance with unmerged `SMBLibrary` DLLs), and stripped unused satellite resource packs.
+
+## [v1.2.0] - 2026-12-09
+
+### Added
+- Smart seamless upgrade mode in `OpenSMB.iss` preserving existing shares, users, and Port 445 settings.
+- Single-instance UI guard (`Global\OpenSMB.UI.SingleInstance`) and System Tray icon with quick-action menu.
+- Share path normalization in `OpenSmbServerEngine`.
+
+## [v1.1.0] - 2026-12-09
+
+### Added
+- Multi-session stress-testing console tool (`tools/OpenSMB.StressTest`).
+- UI and installer refinements.
+
+## [v1.0.0] - 2026-12-09
+
+### Added
+- Inno Setup 6 single-executable Windows installer (`OpenSMB-Setup.exe`) and `Build-Installer.ps1`.
+
+## [v0.1.0] - 2026-12-08
+
+### Added
+- Initial `.NET 8` solution (`OpenSMB.Core`, `OpenSMB.Service`, `OpenSMB.UI`) with `SMBLibrary` SMB2/3 server and Port 445 scripts.

@@ -1,0 +1,24 @@
+* text=auto
+
+# C# & .NET files
+*.cs text diff=csharp
+*.csproj text
+*.sln text
+*.xaml text
+*.xml text
+*.json text
+*.yml text
+*.yaml text
+*.md text
+
+# Windows-specific scripts & installer files
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.exe binary
+*.dll binary

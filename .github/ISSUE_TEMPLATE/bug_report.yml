@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a crash, Port 445 conflict, UI issue, or file sharing bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Tip: You can generate a password-free troubleshooting bundle from **Activity Logs -> Save Report (.zip)** inside OpenSMB.
+  - type: input
+    id: version
+    attributes:
+      label: OpenSMB Version
+      description: Check the About page or sidebar badge (e.g. v1.4.0)
+      placeholder: "v1.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: installer_type
+    attributes:
+      label: Installer / Build Type
+      options:
+        - OpenSMB-Setup.exe (Full Standalone)
+        - OpenSMB-Setup-Slim.exe (Slim / .NET 8 Runtime)
+        - Built from Source
+    validations:
+      required: true
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows Version
+      placeholder: "Windows 11 Pro 24H2 (x64)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open OpenSMB...
+        2. Click on...
+        3. See error...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Optional — never paste passwords)
+      render: text
