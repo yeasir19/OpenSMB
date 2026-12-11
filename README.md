@@ -5,7 +5,7 @@
 <h1 align="center">OpenSMB</h1>
 
 <p align="center">
-  <strong>Unlimited SMB2/SMB3 connections for Windows 10 &amp; 11 — bypass the 20-user sharing limit with a fully manageable control panel</strong>
+  <strong>Unlimited SMB2/SMB3 connections for Windows 10 &amp; 11 — go beyond the 20-user sharing cap with a fully manageable control panel</strong>
 </p>
 
 <p align="center">
