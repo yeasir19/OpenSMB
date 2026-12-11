@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/OpenSMB.png" alt="OpenSMB Logo" width="96" />
+  <img src="assets/OpenSMB.png" alt="OpenSMB Logo — Unlimited Local SMB File Server for Windows 10 and 11" width="96" />
 </p>
 
 <h1 align="center">OpenSMB</h1>
 
 <p align="center">
-  <strong>Host-only unlimited local SMB2/3 file server &amp; desktop control panel for Windows 10 &amp; 11</strong>
+  <strong>Unlimited local network SMB2/SMB3 file server &amp; folder sharing control panel for Windows 10 &amp; 11</strong>
 </p>
 
 <p align="center">
@@ -24,44 +24,71 @@
 
 ---
 
-**OpenSMB** is a native `.NET 8` user-space SMB2/3 file server and dark-themed WPF dashboard for Windows 10 and 11 hosts. Instead of routing traffic through Windows's built-in `LanmanServer` (`srv2.sys`, capped at 20 concurrent inbound sessions), OpenSMB serves local NTFS folders directly via `SMBLibrary` and `NTDirectoryFileSystem` over TCP Port 445—so LAN clients connect seamlessly using **Windows File Explorer** (`\\<Host-IP>\Share`) and **Mapped Network Drives** (`Z:\`).
+**OpenSMB** is a free, open-source `.NET 8` SMB2/SMB3 file server and modern dark-themed desktop control panel for **Windows 10 and Windows 11**. Windows's built-in file sharing (`LanmanServer` / `srv2.sys`) enforces a hard cap of **20 concurrent inbound connections**. OpenSMB replaces that bottleneck in user space using `SMBLibrary` and `NTDirectoryFileSystem` over standard **TCP Port 445**—letting unlimited LAN devices connect via **Windows File Explorer** (`\\<Host-IP>\Share`), **Mapped Network Drives** (`Z:\`), macOS Finder, Linux, Android, and iOS.
+
+---
+
+## Why OpenSMB? (Windows Sharing vs OpenSMB)
+
+| Capability | Built-in Windows Sharing (`LanmanServer`) | **OpenSMB** |
+| :--- | :--- | :--- |
+| Concurrent Inbound Connections | Capped at **20 sessions** | **Unlimited** concurrent LAN sessions |
+| Hybrid IP Access Control | Windows Firewall rules only | Live **Allow + Block IP/CIDR rules** together |
+| Per-User Folder Permissions | Complex NTFS + Share ACLs | Clean per-share **Read-Only / Read & Write** UI |
+| Bandwidth Limits | None | Live **Max Read / Write speed caps (MB/s)** |
+| Live Monitoring | Basic Computer Management MMC | **10-min Disk I/O graph**, live sessions & open-file popup |
+| Config Migration | Manual registry/share setup | **AES-256-GCM encrypted backup** (`.opensmb`) |
 
 ---
 
 ## Download & Install
 
-Get the latest installers from the **[GitHub Releases](https://github.com/yeasir19/OpenSMB/releases/latest)** page:
+Get the latest Windows installers from **[GitHub Releases](https://github.com/yeasir19/OpenSMB/releases/latest)**:
 
 | Installer | Size | Requirements | Best For |
 | :--- | :---: | :--- | :--- |
-| **`OpenSMB-Setup.exe`** *(Recommended)* | ~69.6 MB | None (all `.NET 8` runtime files included) | Everyday Windows 10 / 11 users |
+| **`OpenSMB-Setup.exe`** *(Recommended)* | ~69.6 MB | None (all `.NET 8` runtime files included) | Everyday Windows 10 / 11 PCs |
 | **`OpenSMB-Setup-Slim.exe`** | ~3.2 MB | [Microsoft .NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) | PCs that already have `.NET 8` installed |
 
-Verify the download checksum in PowerShell:
+Verify download integrity in PowerShell:
 ```powershell
 Get-FileHash .\OpenSMB-Setup.exe -Algorithm SHA256
 ```
 
-> **Note on Port 445:** Windows File Explorer and Mapped Drives always connect on TCP Port 445. During fresh installation (or from **Server Settings**), OpenSMB can disable Windows's built-in `LanmanServer` so OpenSMB can listen on Port 445. Outbound file sharing from your PC to other computers remains unaffected, and uninstalling (or clicking **Restore Built-in Windows Sharing**) restores Windows defaults.
+> **Note on Port 445:** Windows File Explorer and Mapped Network Drives require TCP Port 445. During fresh setup (or anytime inside **Server Settings**), OpenSMB can switch off Windows's built-in `LanmanServer` so OpenSMB listens on Port 445. Accessing shared folders on *other* PCs continues working normally, and uninstalling (or clicking **Restore Built-in Windows Sharing**) restores Windows defaults.
 
 ---
 
 ## Key Features
 
-- **Secure by Default:** No hardcoded default passwords or open shares. First-run setup creates your first user; passwords are encrypted at rest with Windows **DPAPI (`LocalMachine`)** inside `%ProgramData%\OpenSMB\config.json` with strict `SYSTEM` + `Administrators` NTFS permissions.
-- **IP Access Control (Allow + Block Together):** Combine Allowed and Blocked IP/CIDR rules simultaneously (e.g., allow `192.168.1.0/24` while blocking `192.168.1.50`), applied live without restarting.
-- **Per-User Folder Permissions:** Grant View-Only (`Read-Only`), Full Access (`Read & Write`), or per-user permissions on every shared folder.
-- **Zero-Reload Live Updates:** Adding/editing users, shared folders, and IP filters applies immediately without disconnecting active clients.
-- **Live Throughput Graph & Session Inspector:** Monitor real-time Read/Write speeds with a 10-minute live graph, Total Sent/Received bytes, persistent activity logs with custom time-range filtering, connected devices, open file handles (`Read`/`Write` mode + duration), idle disconnect timeout, and disconnect/block clients on demand.
-- **Activity Logs & Report Export:** Daily rotating logs under `%ProgramData%\OpenSMB\logs\` with keyword/category filters and 1-click password-free ZIP report export.
-- **In-App GitHub Updater & System Tray:** Startup update check (with Skip / Remind Later / One-Click Update + SHA-256 verification) and optional start minimized to System Tray.
+- **Unlimited Local Network Sharing (SMB 2.0 / 2.1 / 3.0):** Serve NTFS folders directly over Port 445 to Windows PCs, macOS, Linux, phones, printers, and scanners without hitting the Windows 20-connection limit.
+- **Secure by Default:** No default passwords or open shares. First-run setup creates your first account, and credentials are encrypted at rest with **Windows DPAPI (`LocalMachine`)** inside `%ProgramData%\OpenSMB\config.json` protected by `SYSTEM` + `Administrators` NTFS ACLs.
+- **Hybrid IP Access Control (Allow + Block Together):** Configure **Allowed** and **Blocked** IPs or CIDR subnets simultaneously (for example, allow `192.168.1.0/24` while blocking `192.168.1.50`), applied live without restarting active transfers.
+- **Per-User Folder Permissions & Quick Management:** Grant Read-Only, Full Read & Write, or per-user access. Toggle folders/users directly via clickable `Active` checkboxes, per-row delete buttons, search filters, or right-click context menus.
+- **Realtime Dashboard & 10-Minute Disk Throughput Graph:** Monitor live Read/Write speeds with a smooth 10-minute graph, Total Sent/Received counters, and a **Quick Connect** share selector that generates UNC paths (`\\IP\Share`) and `net use` commands.
+- **Live Session Inspector & Details Popup:** Track connected devices in real time (1-second refresh), right-click to disconnect or **Disconnect & Block IP**, and double-click any session to open a live **Session Details** popup showing grouped open file handles (`×N`), `Read` / `Read/Write` badges, and open durations.
+- **Persistent Activity Logs & Custom Time Filtering:** Daily rotating logs (`opensmb-*.log`) survive service restarts and app updates, with keyword search, 5 event categories, preset ranges (`15m`, `1h`, `24h`, `7d`), custom From/To date + time pickers, and 1-click `.zip` diagnostics export.
+- **Bandwidth Limits & Idle Disconnect:** Cap client download (`Max Read`) and upload (`Max Write`) speeds in MB/s and auto-close inactive client sessions cleanly.
+- **Encrypted Backup & Restore (`.opensmb`):** Export and restore password-protected PBKDF2-SHA256 + AES-256-GCM configuration backups to migrate between PCs.
+- **Smart In-App GitHub Updater & System Tray:** Checks GitHub Releases automatically, picks the right **Slim** (~3.2 MB) or **Full** (~69.6 MB) installer for your PC, verifies SHA-256 checksums, auto-relaunches after silent upgrade, and runs quietly in the System Tray.
+
+---
+
+## Common Use Cases & FAQ
+
+- **Can I share folders with more than 20 devices on Windows 10 or Windows 11?**
+  Yes. OpenSMB handles SMB2/SMB3 connections in its own Windows service (`OpenSMBService`) rather than Windows's `srv2.sys`, so there is no built-in 20-session ceiling.
+- **Do client PCs need OpenSMB installed?**
+  No. Any client on your Wi-Fi or LAN connects natively using **Windows File Explorer**, `net use` mapped drives, macOS, Linux (`smbclient` / `cifs`), or mobile file managers.
+- **Can I restrict access to specific local IP addresses and block one device?**
+  Yes. Use **Server Settings → IP Access Control** to combine an Allowed subnet (e.g., `192.168.1.0/24`) with Blocked IPs (e.g., `192.168.1.50`). Block rules always take priority.
 
 ---
 
 ## Building & Testing from Source
 
 ### Prerequisites
-- Windows 10 or Windows 11 (x64)
+- Windows 10 or Windows 11 (`x64`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
 - Optional: [Inno Setup 6](https://jrsoftware.org/isdl.php) (to compile Windows installers)
 
@@ -83,12 +110,12 @@ dotnet test OpenSMB.sln -c Release
 
 - `.github/` — CI/Release workflows, Issue/PR templates, and Dependabot configuration.
 - `assets/` — Transparent Windows 11 app icons (`OpenSMB.ico`, `OpenSMB.png`).
-- `installer/` — Inno Setup 6 script (`OpenSMB.iss`) supporting full & slim builds, smart upgrades, crash recovery, and optional uninstall cleanup.
+- `installer/` — Inno Setup 6 script (`OpenSMB.iss`) supporting Full & Slim builds, smart upgrades, crash recovery, and uninstall cleanup.
 - `scripts/` — `Build-Installer.ps1`, `Free-Port445.ps1`, `Restore-WindowsSharing.ps1`.
-- `src/OpenSMB.Core/` — Shared models, DPAPI credential protector, CIDR IP filter evaluator, ACL-secured `ConfigStore`, and IPC protocol.
-- `src/OpenSMB.Service/` — Windows Worker Service hosting `OpenSmbServerEngine`, `ObservableFileStore`, `Port445Manager`, `RollingFileLoggerProvider`, and `NamedPipeControlServer`.
-- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with centered overlays, System Tray integration, and GitHub updater.
-- `tests/OpenSMB.Tests/` — xUnit test suite covering security, IP filtering, access evaluation, and file audit tracking.
+- `src/OpenSMB.Core/` — Shared models, DPAPI credential protector, AES-256-GCM `ConfigBackupService`, hybrid CIDR `IpFilterEvaluator`, ACL-secured `ConfigStore`, and IPC protocol.
+- `src/OpenSMB.Service/` — Windows Worker Service hosting `OpenSmbServerEngine`, `ObservableFileStore`, `Port445Manager`, persistent `RollingFileLoggerProvider`, and `NamedPipeControlServer`.
+- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with 10-minute throughput chart, Session Details inspector, System Tray integration, and GitHub updater.
+- `tests/OpenSMB.Tests/` — xUnit test suite covering DPAPI security, hybrid IP filtering, backup round-trips, log persistence, access evaluation, and file audit tracking.
 - `tools/OpenSMB.StressTest/` — Multi-session `SMB2Client` stress-testing console tool.
 
 ---
