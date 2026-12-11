@@ -45,3 +45,20 @@ jobs:
             dist/OpenSMB-Setup.exe.sha256
             dist/OpenSMB-Setup-Slim.exe
             dist/OpenSMB-Setup-Slim.exe.sha256
+
+      - name: Check WinGet PAT Secret
+        id: check_winget
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          $hasToken = -not [string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)
+          "has_token=$($hasToken.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish Update to WinGet
+        if: steps.check_winget.outputs.has_token == 'true'
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: 'OpenSMB.OpenSMB'
+          installers-regex: '^OpenSMB-Setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
