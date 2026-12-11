@@ -2,6 +2,20 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.5.1] - 2026-12-11
+
+### Added
+- **Session Details Double-Click Popup (`SessionDetailsOverlay`):** Replaced the bottom raw text strip in Connected Devices with a centered live-updating Session Details modal (triggered via row double-click or right-click -> `View Session Details...`) featuring status badge, 4 summary cards, grouped duplicate open handles (`×N`), color-coded `Read` / `Read/Write` access pills, and `Copy Session Info`.
+- **Right-Click Context Menus Across Lists:** Added dark themed right-click `ContextMenu` actions on Connected Devices (`View Session Details...`, `Disconnect Selected`, `Disconnect & Block IP`), Shared Folders (`Edit / Permissions...`, `Copy Network Path`, `Copy Drive Command`, `Open Folder`, `Enable / Disable`, `Remove Share`), and Users & Access (`Edit / Reset Password...`, `Enable / Disable`, `Remove User`).
+- **Inline Row Controls in Shared Folders & Users:** Made the `Active` checkbox directly clickable for instant live enable/disable, and added a per-row Trash/Delete icon button while removing redundant bottom `Enable / Disable` and `Remove` buttons.
+- **Search & IP Filter Placeholders:** Added `"Search here..."` placeholder watermarks across Shared Folders, Users & Access, and Activity Logs search boxes, plus multi-line example rules in Allowed/Blocked IP Access Control fields.
+
+### Changed & Fixed
+- **Fixed Half-Clipped Input Text (`TextBox` & `PasswordBox`):** Removed duplicate border padding inside custom `ControlTemplate`s so single-line fields (`Height="36"`, `ViewportH=34`) render text cleanly without clipping descenders.
+- **Unified Control Heights:** Aligned field and button heights (`36px` standard rows, `34px` custom log time-range bar) across Shared Folders, Users & Access, Activity Logs, and Server Settings (`Sharing Port` vs `Network Address`).
+- **Fixed Empty Shares/Users List on Service Boot Race:** `SmbHostWorker` now starts the Named Pipe control server alongside SMB engine initialization, and `MainWindow` automatically tracks `_configLoaded` and syncs config as soon as the service becomes reachable.
+- **Interactive Cell Double-Click Guard:** Double-clicking `Active` checkboxes or row delete icons no longer triggers row edit modals accidentally.
+
 ## [v1.5.0] - 2026-12-11
 
 ### Added

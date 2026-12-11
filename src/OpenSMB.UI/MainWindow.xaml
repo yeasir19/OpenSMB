@@ -32,7 +32,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
                             <Border Background="#1E3A8A" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v1.5.0" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                <TextBlock Text="v1.5.1" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Local Network File Sharing" FontSize="11" Foreground="{StaticResource TextMuted}"/>
@@ -356,7 +356,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
                         <TextBlock Text="Connected Devices (Sessions)" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Live auto-updating view — click a header to sort or select a device to inspect open files" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="Live auto-updating view — double-click a device for full details, right-click for actions, or click headers to sort" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
                         <Button x:Name="DisconnectClientBtn" Content="Disconnect Selected" Click="DisconnectClientBtn_Click"
@@ -367,26 +367,27 @@
                 </Grid>
 
                 <Border Grid.Row="1" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <DataGrid x:Name="SessionsGrid" Grid.Row="0" IsReadOnly="True" SelectionMode="Single" SelectionChanged="SessionsGrid_SelectionChanged">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="IP Address" Binding="{Binding ClientEndPoint}" SortMemberPath="ClientEndPoint" Width="1.3*" MinWidth="135"/>
-                                <DataGridTextColumn Header="Device Name" Binding="{Binding MachineName}" SortMemberPath="MachineName" Width="1.05*" MinWidth="100"/>
-                                <DataGridTextColumn Header="Username" Binding="{Binding Username}" SortMemberPath="Username" Width="0.95*" MinWidth="90"/>
-                                <DataGridTextColumn Header="Protocol" Binding="{Binding Dialect}" SortMemberPath="Dialect" Width="0.78*" MinWidth="78"/>
-                                <DataGridTextColumn Header="Connected (UTC)" Binding="{Binding CreationTimeUtc, StringFormat={}{0:HH:mm:ss}}" SortMemberPath="CreationTimeUtc" Width="1.05*" MinWidth="112"/>
-                                <DataGridTextColumn Header="Open Files" Binding="{Binding OpenFileCount}" SortMemberPath="OpenFileCount" Width="0.82*" MinWidth="85"/>
-                            </DataGrid.Columns>
-                        </DataGrid>
-                        <Border Grid.Row="1" Background="#0B1120" CornerRadius="6" Padding="10,8" Margin="0,10,0,0" BorderBrush="#1E293B" BorderThickness="1">
-                            <TextBlock x:Name="SelectedSessionFilesText" Text="Click any connected device above to see which files it currently has open."
-                                       FontFamily="Consolas" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
-                        </Border>
-                    </Grid>
+                    <DataGrid x:Name="SessionsGrid" IsReadOnly="True" SelectionMode="Single"
+                              MouseDoubleClick="SessionsGrid_MouseDoubleClick"
+                              PreviewMouseRightButtonDown="DataGrid_PreviewMouseRightButtonDown"
+                              ContextMenuOpening="DataGrid_ContextMenuOpening">
+                        <DataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="View Session Details..." Click="ViewSessionDetailsBtn_Click"/>
+                                <Separator/>
+                                <MenuItem Header="Disconnect Selected" Click="DisconnectClientBtn_Click"/>
+                                <MenuItem Header="Disconnect &amp; Block IP" Click="DisconnectBlockClientBtn_Click" Tag="Danger"/>
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="IP Address" Binding="{Binding ClientEndPoint}" SortMemberPath="ClientEndPoint" Width="1.3*" MinWidth="135"/>
+                            <DataGridTextColumn Header="Device Name" Binding="{Binding MachineName}" SortMemberPath="MachineName" Width="1.05*" MinWidth="100"/>
+                            <DataGridTextColumn Header="Username" Binding="{Binding Username}" SortMemberPath="Username" Width="0.95*" MinWidth="90"/>
+                            <DataGridTextColumn Header="Protocol" Binding="{Binding Dialect}" SortMemberPath="Dialect" Width="0.78*" MinWidth="78"/>
+                            <DataGridTextColumn Header="Connected (UTC)" Binding="{Binding CreationTimeUtc, StringFormat={}{0:HH:mm:ss}}" SortMemberPath="CreationTimeUtc" Width="1.05*" MinWidth="112"/>
+                            <DataGridTextColumn Header="Open Files" Binding="{Binding OpenFileCount}" SortMemberPath="OpenFileCount" Width="0.82*" MinWidth="85"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
                 </Border>
             </Grid>
 
@@ -403,43 +404,77 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="220"/>
+                        <ColumnDefinition Width="10"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
                         <TextBlock Text="Shared Folders" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Choose folders on this PC to share (click column headers to sort; double-click a row to edit)" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="Right-click a row for actions, click Active to toggle, or double-click to edit" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <TextBox x:Name="SharesSearchBox" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0"
-                             ToolTip="Search folders by name or path" TextChanged="SharesSearchBox_TextChanged"/>
-                    <Button Grid.Column="2" Content="+ Add Share (Advanced)..." Click="AddShareModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="SharesSearchBox" Grid.Column="1" Height="36" VerticalAlignment="Center"
+                             Tag="Search here..." ToolTip="Search folders by name or path" TextChanged="SharesSearchBox_TextChanged"/>
+                    <Button Grid.Column="3" Content="+ Add Share (Advanced)..." Click="AddShareModalBtn_Click" Style="{StaticResource PrimaryBtn}" Height="36" VerticalAlignment="Center"/>
                 </Grid>
 
                 <!-- Quick Add Share Card -->
                 <Border Grid.Row="1" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" Margin="0,0,0,14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="160"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="NewShareNameBox" Grid.Column="0" Margin="0,0,8,0" ToolTip="Share Name" Text="OfficeDocs"/>
-                        <TextBox x:Name="NewSharePathBox" Grid.Column="1" Margin="0,0,8,0" ToolTip="Folder Path" Text="C:\OpenSMB_Shared"/>
-                        <Button Grid.Column="2" Content="Browse..." Click="BrowseFolderBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,10,0"/>
+                        <TextBox x:Name="NewShareNameBox" Grid.Column="0" Height="36" VerticalAlignment="Center" Margin="0,0,8,0" Tag="Share name" ToolTip="Share Name" Text="OfficeDocs"/>
+                        <TextBox x:Name="NewSharePathBox" Grid.Column="1" Height="36" VerticalAlignment="Center" Margin="0,0,8,0" Tag="Folder path" ToolTip="Folder Path" Text="C:\OpenSMB_Shared"/>
+                        <Button Grid.Column="2" Content="Browse..." Click="BrowseFolderBtn_Click" Style="{StaticResource SecondaryBtn}" Height="36" VerticalAlignment="Center" Margin="0,0,10,0"/>
                         <CheckBox x:Name="NewShareAllowWriteCheck" Grid.Column="3" Content="Allow Editing" IsChecked="False" Foreground="White" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <Button Grid.Column="4" Content="+ Quick Add" Click="AddShareBtn_Click" Style="{StaticResource PrimaryBtn}"/>
+                        <Button Grid.Column="4" Content="+ Quick Add" Click="AddShareBtn_Click" Style="{StaticResource PrimaryBtn}" Height="36" VerticalAlignment="Center"/>
                     </Grid>
                 </Border>
 
                 <!-- Shares Grid -->
                 <Border Grid.Row="2" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
-                    <DataGrid x:Name="SharesGrid" IsReadOnly="True" SelectionMode="Single" MouseDoubleClick="SharesGrid_MouseDoubleClick">
+                    <DataGrid x:Name="SharesGrid" IsReadOnly="True" SelectionMode="Single" MouseDoubleClick="SharesGrid_MouseDoubleClick"
+                              PreviewMouseRightButtonDown="DataGrid_PreviewMouseRightButtonDown"
+                              ContextMenuOpening="DataGrid_ContextMenuOpening">
+                        <DataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Edit / Permissions..." Click="EditShareBtn_Click"/>
+                                <MenuItem Header="Copy Network Path" Click="CopyShareUncBtn_Click"/>
+                                <MenuItem Header="Copy Drive Command" Click="CopyNetUseBtn_Click"/>
+                                <MenuItem Header="Open Folder" Click="OpenShareFolderBtn_Click"/>
+                                <Separator/>
+                                <MenuItem Header="Enable / Disable" Click="ToggleShareBtn_Click"/>
+                                <MenuItem Header="Remove Share" Click="RemoveShareBtn_Click" Tag="Danger"/>
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Share Name" Binding="{Binding Name}" SortMemberPath="Name" Width="160"/>
                             <DataGridTextColumn Header="Folder Path" Binding="{Binding LocalPath}" SortMemberPath="LocalPath" Width="*"/>
-                            <DataGridTextColumn Header="Who Can Access" Binding="{Binding SummaryAccess}" SortMemberPath="SummaryAccess" Width="230"/>
-                            <DataGridCheckBoxColumn Header="Active" Binding="{Binding IsEnabled}" SortMemberPath="IsEnabled" ElementStyle="{StaticResource LeftCheckCellStyle}" Width="90"/>
+                            <DataGridTextColumn Header="Who Can Access" Binding="{Binding SummaryAccess}" SortMemberPath="SummaryAccess" Width="220"/>
+                            <DataGridTemplateColumn Header="Active" SortMemberPath="IsEnabled" Width="80">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsEnabled, Mode=OneWay}"
+                                                  Click="ShareActiveCheck_Click"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Center"
+                                                  Cursor="Hand"
+                                                  ToolTip="Click to enable or disable sharing for this folder"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="" Width="52">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource RowDeleteIconBtnStyle}"
+                                                Click="RemoveShareRowBtn_Click"
+                                                ToolTip="Remove shared folder"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>
@@ -449,9 +484,7 @@
                     <Button Content="Edit / Permissions..." Click="EditShareBtn_Click" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,4"/>
                     <Button Content="Copy Network Path" Click="CopyShareUncBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
                     <Button Content="Copy Drive Command" Click="CopyNetUseBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Open Folder" Click="OpenShareFolderBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Enable / Disable" Click="ToggleShareBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Remove" Click="RemoveShareBtn_Click" Style="{StaticResource PrimaryBtn}" Background="#991B1B" Margin="0,0,0,4"/>
+                    <Button Content="Open Folder" Click="OpenShareFolderBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,0,4"/>
                 </WrapPanel>
             </Grid>
 
@@ -467,34 +500,63 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="220"/>
+                        <ColumnDefinition Width="10"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
                         <TextBlock Text="Users &amp; Access" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Create logins for people connecting to your folders (click column headers to sort; double-click to edit)" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="Right-click a row for actions, click Active to toggle, or double-click to edit" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <TextBox x:Name="UsersSearchBox" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0"
-                             ToolTip="Search users by username or full name" TextChanged="UsersSearchBox_TextChanged"/>
-                    <Button Grid.Column="2" Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="UsersSearchBox" Grid.Column="1" Height="36" VerticalAlignment="Center"
+                             Tag="Search here..." ToolTip="Search users by username or full name" TextChanged="UsersSearchBox_TextChanged"/>
+                    <Button Grid.Column="3" Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Height="36" VerticalAlignment="Center"/>
                 </Grid>
 
                 <!-- Users Grid -->
                 <Border Grid.Row="1" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
-                    <DataGrid x:Name="UsersGrid" IsReadOnly="True" SelectionMode="Single" MouseDoubleClick="UsersGrid_MouseDoubleClick">
+                    <DataGrid x:Name="UsersGrid" IsReadOnly="True" SelectionMode="Single" MouseDoubleClick="UsersGrid_MouseDoubleClick"
+                              PreviewMouseRightButtonDown="DataGrid_PreviewMouseRightButtonDown"
+                              ContextMenuOpening="DataGrid_ContextMenuOpening">
+                        <DataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Edit / Reset Password..." Click="EditUserModalBtn_Click"/>
+                                <MenuItem Header="Enable / Disable" Click="ToggleUserBtn_Click"/>
+                                <Separator/>
+                                <MenuItem Header="Remove User" Click="RemoveUserBtn_Click" Tag="Danger"/>
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Username" Binding="{Binding Username}" SortMemberPath="Username" Width="200"/>
                             <DataGridTextColumn Header="Full Name" Binding="{Binding FullName}" SortMemberPath="FullName" Width="*"/>
                             <DataGridTextColumn Header="Password" Binding="{Binding PasswordDisplay}" SortMemberPath="PasswordDisplay" Width="170"/>
-                            <DataGridCheckBoxColumn Header="Active" Binding="{Binding IsEnabled}" SortMemberPath="IsEnabled" ElementStyle="{StaticResource LeftCheckCellStyle}" Width="90"/>
+                            <DataGridTemplateColumn Header="Active" SortMemberPath="IsEnabled" Width="80">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsEnabled, Mode=OneWay}"
+                                                  Click="UserActiveCheck_Click"
+                                                  HorizontalAlignment="Left"
+                                                  VerticalAlignment="Center"
+                                                  Cursor="Hand"
+                                                  ToolTip="Click to enable or disable this user account"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="" Width="52">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource RowDeleteIconBtnStyle}"
+                                                Click="RemoveUserRowBtn_Click"
+                                                ToolTip="Remove user"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>
 
                 <!-- User Action Bar -->
                 <WrapPanel Grid.Row="2" HorizontalAlignment="Right" Margin="0,12,0,0">
-                    <Button Content="Edit / Reset Password..." Click="EditUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Enable / Disable" Click="ToggleUserBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Remove User" Click="RemoveUserBtn_Click" Style="{StaticResource PrimaryBtn}" Background="#991B1B" Margin="0,0,0,4"/>
+                    <Button Content="Edit / Reset Password..." Click="EditUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Margin="0,0,0,4"/>
                 </WrapPanel>
             </Grid>
 
@@ -522,7 +584,7 @@
                                                 ToolTip="Windows File Explorer and Mapped Drives require standard TCP Port 445."
                                                 Tag="Windows File Explorer and Mapped Drives require standard TCP Port 445."/>
                                     </StackPanel>
-                                    <TextBox Text="445 (Standard)" IsReadOnly="True" Opacity="0.8"/>
+                                    <TextBox Text="445 (Standard)" Height="36" IsReadOnly="True" Opacity="0.8"/>
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2">
@@ -532,7 +594,7 @@
                                                 ToolTip="Keep on 'All Network Interfaces' unless you want to share on one adapter only."
                                                 Tag="Keep on 'All Network Interfaces' unless you want to share on one network adapter only."/>
                                     </StackPanel>
-                                    <ComboBox x:Name="BindAddressCombo"/>
+                                    <ComboBox x:Name="BindAddressCombo" Height="36"/>
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
@@ -673,7 +735,8 @@
                                                 ToolTip="Leave empty to allow any non-blocked IP. Separate entries by comma or newline (e.g. 192.168.1.0/24)."
                                                 Tag="If filled, ONLY these IPs or CIDR subnets can connect (unless also listed in Blocked IPs). Leave empty to allow everyone except Blocked IPs. Example: 192.168.1.0/24"/>
                                     </StackPanel>
-                                    <TextBox x:Name="AllowedIpRulesBox" Height="74" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                    <TextBox x:Name="AllowedIpRulesBox" Height="78" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                             Tag="e.g. 192.168.1.0/24&#x0a;192.168.1.25&#x0a;(Leave empty to allow all non-blocked IPs)"
                                              ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.0/24)"/>
                                 </StackPanel>
 
@@ -684,7 +747,8 @@
                                                 ToolTip="Always blocked first, even if covered by an Allowed subnet. Example: 192.168.1.50"
                                                 Tag="Always denied immediately — overrides any Allowed rule above. Use single IPs or CIDR subnets separated by commas or newlines. Example: 192.168.1.50"/>
                                     </StackPanel>
-                                    <TextBox x:Name="BlockedIpRulesBox" Height="74" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                    <TextBox x:Name="BlockedIpRulesBox" Height="78" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                             Tag="e.g. 192.168.1.50&#x0a;10.0.0.99&#x0a;(Always blocked first, overrides Allowed)"
                                              ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.50)"/>
                                 </StackPanel>
                             </Grid>
@@ -753,15 +817,16 @@
                         <ColumnDefinition Width="185"/>
                         <ColumnDefinition Width="165"/>
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="LogsSearchBox" Grid.Column="0" Margin="0,0,10,0" ToolTip="Search logs by keyword, IP, filename, or username" TextChanged="LogsFilter_Changed"/>
-                    <ComboBox x:Name="LogsFilterCombo" Grid.Column="1" Margin="0,0,10,0" SelectedValuePath="Tag" SelectionChanged="LogsFilter_Changed">
+                    <TextBox x:Name="LogsSearchBox" Grid.Column="0" Height="36" Margin="0,0,10,0"
+                             Tag="Search here..." ToolTip="Search logs by keyword, IP, filename, or username" TextChanged="LogsFilter_Changed"/>
+                    <ComboBox x:Name="LogsFilterCombo" Grid.Column="1" Height="36" Margin="0,0,10,0" SelectedValuePath="Tag" SelectionChanged="LogsFilter_Changed">
                         <ComboBoxItem Content="All Events" Tag="All" IsSelected="True"/>
                         <ComboBoxItem Content="Errors &amp; Warnings" Tag="WarnError"/>
                         <ComboBoxItem Content="Connections &amp; Security" Tag="ConnSec"/>
                         <ComboBoxItem Content="File Activity" Tag="File"/>
                         <ComboBoxItem Content="Server &amp; System" Tag="System"/>
                     </ComboBox>
-                    <ComboBox x:Name="LogsTimeCombo" Grid.Column="2" SelectedValuePath="Tag" SelectionChanged="LogsTimeCombo_SelectionChanged" ToolTip="Filter log events by time">
+                    <ComboBox x:Name="LogsTimeCombo" Grid.Column="2" Height="36" SelectedValuePath="Tag" SelectionChanged="LogsTimeCombo_SelectionChanged" ToolTip="Filter log events by time">
                         <ComboBoxItem Content="All Recorded" Tag="All" IsSelected="True"/>
                         <ComboBoxItem Content="Last 15 Minutes" Tag="15m"/>
                         <ComboBoxItem Content="Last 1 Hour" Tag="1h"/>
@@ -775,18 +840,18 @@
                 <Border x:Name="CustomLogTimeBar" Grid.Row="2" Visibility="Collapsed" Background="{StaticResource SurfaceDark}" CornerRadius="8" Padding="10,8" Margin="0,0,0,10" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                     <WrapPanel VerticalAlignment="Center">
                         <TextBlock Text="From:" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,2,6,2" FontSize="12"/>
-                        <DatePicker x:Name="LogsFromDate" Width="134" Margin="0,2,6,2"/>
-                        <TextBox x:Name="LogsFromTimeBox" Width="64" Text="00:00" Padding="8,5" Margin="0,2,14,2" ToolTip="Start time (24h HH:mm)"/>
+                        <DatePicker x:Name="LogsFromDate" Width="134" Height="34" MinHeight="34" Margin="0,2,6,2"/>
+                        <TextBox x:Name="LogsFromTimeBox" Width="64" Height="34" MinHeight="34" Text="00:00" Padding="8,0" Margin="0,2,14,2" Tag="00:00" ToolTip="Start time (24h HH:mm)"/>
                         <TextBlock Text="To:" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,2,6,2" FontSize="12"/>
-                        <DatePicker x:Name="LogsToDate" Width="134" Margin="0,2,6,2"/>
-                        <TextBox x:Name="LogsToTimeBox" Width="64" Text="23:59" Padding="8,5" Margin="0,2,12,2" ToolTip="End time (24h HH:mm)"/>
-                        <Button Content="Apply Time Range" Click="ApplyCustomLogTimeBtn_Click" Style="{StaticResource SecondaryBtn}" Padding="12,5" Margin="0,2,0,2"/>
+                        <DatePicker x:Name="LogsToDate" Width="134" Height="34" MinHeight="34" Margin="0,2,6,2"/>
+                        <TextBox x:Name="LogsToTimeBox" Width="64" Height="34" MinHeight="34" Text="23:59" Padding="8,0" Margin="0,2,12,2" Tag="23:59" ToolTip="End time (24h HH:mm)"/>
+                        <Button Content="Apply Time Range" Click="ApplyCustomLogTimeBtn_Click" Style="{StaticResource SecondaryBtn}" Height="34" MinHeight="34" Padding="12,0" Margin="0,2,0,2"/>
                     </WrapPanel>
                 </Border>
 
                 <Border Grid.Row="3" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
-                    <TextBox x:Name="LogsTextBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12"
-                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"
+                    <TextBox x:Name="LogsTextBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Padding="10,8"
+                             VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"
                              Background="#0B1120" Foreground="#CBD5E1"/>
                 </Border>
             </Grid>
@@ -809,7 +874,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                     <TextBlock Text="OpenSMB" FontSize="24" FontWeight="Bold" Foreground="White"/>
                                     <Border Background="#1D4ED8" CornerRadius="6" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.0" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
+                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.1" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="Fast, unlimited local network folder sharing for Windows 10 &amp; 11" FontSize="14" Foreground="#E2E8F0" TextWrapping="Wrap" Margin="0,0,0,10"/>
@@ -1079,6 +1144,146 @@
 
                     <Button Content="Create Account &amp; Start Server" Click="CompleteSetupBtn_Click" Style="{StaticResource PrimaryBtn}"/>
                 </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- IN-WINDOW OVERLAY 5B: SESSION DETAILS INSPECTOR -->
+        <Grid x:Name="SessionDetailsOverlay" Grid.ColumnSpan="2" Background="#B8020617" Visibility="Collapsed">
+            <Border Background="{StaticResource SurfaceDark}" Width="660" MaxHeight="590" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    CornerRadius="14" Padding="24" BorderBrush="#3B82F6" BorderThickness="1.2">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Header -->
+                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Session Details" FontSize="20" FontWeight="Bold" Foreground="White"/>
+                            <TextBlock x:Name="SessionDetailSubtitleText" Text="Live connection summary and active open file handles"
+                                       FontSize="12.5" Foreground="{StaticResource TextMuted}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <Border x:Name="SessionDetailStatusBadge" Grid.Column="1" Background="#064E3B" CornerRadius="999" Padding="10,4" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="SessionDetailStatusDot" Width="7" Height="7" Fill="#10B981" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SessionDetailStatusText" Text="CONNECTED" FontSize="11" FontWeight="Bold" Foreground="#6EE7B7"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Summary Metadata Strip -->
+                    <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,14">
+                        <Border Background="#0B1120" CornerRadius="8" Padding="11,9" Margin="0,0,8,0" BorderBrush="#1E293B" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="IP ADDRESS" FontSize="10" FontWeight="SemiBold" Foreground="#64748B"/>
+                                <TextBlock x:Name="SessionDetailIpText" Text="-" FontSize="13" FontWeight="SemiBold" Foreground="White" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#0B1120" CornerRadius="8" Padding="11,9" Margin="0,0,8,0" BorderBrush="#1E293B" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="DEVICE / USER" FontSize="10" FontWeight="SemiBold" Foreground="#64748B"/>
+                                <TextBlock x:Name="SessionDetailDeviceUserText" Text="-" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#0B1120" CornerRadius="8" Padding="11,9" Margin="0,0,8,0" BorderBrush="#1E293B" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="PROTOCOL &amp; AGE" FontSize="10" FontWeight="SemiBold" Foreground="#64748B"/>
+                                <TextBlock x:Name="SessionDetailProtoText" Text="-" FontSize="13" FontWeight="SemiBold" Foreground="#38BDF8" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#0B1120" CornerRadius="8" Padding="11,9" BorderBrush="#1E293B" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="OPEN HANDLES" FontSize="10" FontWeight="SemiBold" Foreground="#64748B"/>
+                                <TextBlock x:Name="SessionDetailHandlesText" Text="0" FontSize="13" FontWeight="SemiBold" Foreground="#34D399" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+
+                    <!-- Section Header -->
+                    <Grid Grid.Row="2" Margin="0,0,0,6">
+                        <TextBlock Text="OPEN FILES &amp; FOLDERS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                        <TextBlock Text="Repeated handles grouped automatically" FontSize="11" Foreground="#64748B" HorizontalAlignment="Right"/>
+                    </Grid>
+
+                    <!-- Structured File List -->
+                    <Border Grid.Row="3" Background="#0B1120" CornerRadius="10" BorderBrush="#1E293B" BorderThickness="1" MinHeight="140" MaxHeight="260">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- Column Header -->
+                            <Border Grid.Row="0" Background="#162032" CornerRadius="9,9,0,0" Padding="12,8" BorderBrush="#1E293B" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="58"/>
+                                        <ColumnDefinition Width="95"/>
+                                        <ColumnDefinition Width="75"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Path" FontSize="11.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                    <TextBlock Grid.Column="1" Text="Handles" FontSize="11.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="Access" FontSize="11.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="Duration" FontSize="11.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Right"/>
+                                </Grid>
+                            </Border>
+
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <Grid>
+                                    <ItemsControl x:Name="SessionFilesList" Padding="4">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Padding="8,7" Margin="0,1" CornerRadius="6" Background="#0F172A" ToolTip="{Binding TooltipText}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="58"/>
+                                                            <ColumnDefinition Width="95"/>
+                                                            <ColumnDefinition Width="75"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding FilePath}" FontFamily="Consolas" FontSize="12"
+                                                                   Foreground="#E2E8F0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                                                        <Border Grid.Column="1" Background="#1E3A8A" CornerRadius="5" Padding="6,2"
+                                                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                Visibility="{Binding HandlesBadgeVisibility}">
+                                                            <TextBlock Text="{Binding HandleBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                                        </Border>
+                                                        <Border Grid.Column="2" Background="{Binding AccessBg}" CornerRadius="5" Padding="8,2"
+                                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding AccessLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding AccessFg}"/>
+                                                        </Border>
+                                                        <TextBlock Grid.Column="3" Text="{Binding DurationLabel}" FontFamily="Consolas" FontSize="11.5"
+                                                                   Foreground="#94A3B8" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Name="SessionDetailEmptyText" Text="No open file handles right now."
+                                               Foreground="#64748B" FontSize="12.5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               Margin="0,28" Visibility="Collapsed"/>
+                                </Grid>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+
+                    <!-- Footer -->
+                    <Grid Grid.Row="4" Margin="0,16,0,0">
+                        <Button x:Name="CopySessionDetailsBtn" Content="Copy Session Info" Click="CopySessionDetailsBtn_Click"
+                                Style="{StaticResource SecondaryBtn}" HorizontalAlignment="Left"/>
+                        <Button Content="Close" Click="CloseSessionDetailsBtn_Click"
+                                Style="{StaticResource PrimaryBtn}" HorizontalAlignment="Right"/>
+                    </Grid>
+                </Grid>
             </Border>
         </Grid>
 

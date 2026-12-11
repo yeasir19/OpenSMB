@@ -25,13 +25,18 @@ public sealed class SmbHostWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var result = _engine.Start();
-        if (!result.Success)
-        {
-            _logger.LogWarning("Initial SMB start deferred: {Message}. Waiting for UI commands via Named Pipe.", result.Message);
-        }
+        var pipeTask = _pipeServer.RunAsync(stoppingToken);
 
-        await _pipeServer.RunAsync(stoppingToken);
+        _ = Task.Run(() =>
+        {
+            var result = _engine.Start();
+            if (!result.Success)
+            {
+                _logger.LogWarning("Initial SMB start deferred: {Message}. Waiting for UI commands via Named Pipe.", result.Message);
+            }
+        }, stoppingToken);
+
+        await pipeTask;
     }
 
     public override Task StopAsync(CancellationToken cancellationToken)

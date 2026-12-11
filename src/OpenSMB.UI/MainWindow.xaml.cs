@@ -27,7 +27,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.5.0";
+    private const string AppVersion = "v1.5.1";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -52,6 +52,19 @@ public partial class MainWindow : Window
         public string AccessLevel { get; set; } = "None";
     }
 
+    public sealed class SessionFileDetailRow
+    {
+        public string FilePath { get; init; } = string.Empty;
+        public string AccessLabel { get; init; } = "Read";
+        public string DurationLabel { get; init; } = "-";
+        public int HandleCount { get; init; } = 1;
+        public string HandleBadgeText => HandleCount > 1 ? $"×{HandleCount}" : string.Empty;
+        public Visibility HandlesBadgeVisibility => HandleCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+        public string TooltipText { get; init; } = string.Empty;
+        public SolidColorBrush AccessBg { get; init; } = new(System.Windows.Media.Color.FromRgb(6, 78, 59));
+        public SolidColorBrush AccessFg { get; init; } = new(System.Windows.Media.Color.FromRgb(110, 231, 183));
+    }
+
     private readonly PipeControlClient _pipe = new();
     private readonly GitHubUpdaterService _updater = new();
     private readonly DispatcherTimer _pollTimer;
@@ -64,6 +77,9 @@ public partial class MainWindow : Window
     private ServerStatusDto? _lastStatus;
     private UpdateCheckResult? _pendingUpdate;
     private bool _isServerRunning;
+    private bool _configLoaded;
+    private bool _isLoadingConfig;
+    private bool _isSavingConfig;
     private string _selectedHostAddress = Environment.MachineName;
     private string _selectedDashboardShare = string.Empty;
     private UIElement? _currentPage;
@@ -81,7 +97,10 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ShareConfig> _shares = new();
     private readonly ObservableCollection<UserConfig> _users = new();
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
+    private readonly ObservableCollection<SessionFileDetailRow> _sessionDetailFiles = new();
     private readonly List<EndpointOption> _endpointOptions = new();
+    private string? _inspectedSessionEndPoint;
+    private ActiveSessionDto? _inspectedSessionSnapshot;
     private const int MaxChartSamples = 600;
     private readonly List<(double ReadBps, double WriteBps)> _throughputHistory = new(MaxChartSamples);
     private List<string> _rawLogLines = new();
@@ -107,6 +126,7 @@ public partial class MainWindow : Window
         SharesGrid.ItemsSource = _shares;
         UsersGrid.ItemsSource = _users;
         ModalUserPermGrid.ItemsSource = _sharePermissionRows;
+        SessionFilesList.ItemsSource = _sessionDetailFiles;
 
         CollectionViewSource.GetDefaultView(_shares).Filter = FilterShareItem;
         CollectionViewSource.GetDefaultView(_users).Filter = FilterUserItem;
@@ -519,9 +539,21 @@ public partial class MainWindow : Window
         ShowPage(PageSessions, NavSessionsBtn);
         await RefreshStatusAsync();
     }
-    private void NavSharesBtn_Click(object sender, RoutedEventArgs e) => ShowPage(PageShares, NavSharesBtn);
-    private void NavUsersBtn_Click(object sender, RoutedEventArgs e) => ShowPage(PageUsers, NavUsersBtn);
-    private void NavSettingsBtn_Click(object sender, RoutedEventArgs e) => ShowPage(PageSettings, NavSettingsBtn);
+    private async void NavSharesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(PageShares, NavSharesBtn);
+        if (!_configLoaded) await LoadConfigAsync();
+    }
+    private async void NavUsersBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(PageUsers, NavUsersBtn);
+        if (!_configLoaded) await LoadConfigAsync();
+    }
+    private async void NavSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(PageSettings, NavSettingsBtn);
+        if (!_configLoaded) await LoadConfigAsync();
+    }
     private async void NavLogsBtn_Click(object sender, RoutedEventArgs e)
     {
         ShowPage(PageLogs, NavLogsBtn);
@@ -546,19 +578,36 @@ public partial class MainWindow : Window
     // --- IPC Data ---
     private async Task LoadConfigAsync()
     {
-        var (ok, cfg, _) = await _pipe.GetConfigAsync();
-        if (!ok || cfg is null) return;
+        if (_isLoadingConfig) return;
+        _isLoadingConfig = true;
+        try
+        {
+            var (ok, cfg, _) = await _pipe.GetConfigAsync();
+            if (!ok || cfg is null)
+            {
+                _configLoaded = false;
+                return;
+            }
 
-        _config = cfg;
-        _shares.Clear();
-        foreach (var s in _config.Shares) _shares.Add(s);
+            _config = cfg;
+            _shares.Clear();
+            foreach (var s in _config.Shares) _shares.Add(s);
 
-        _users.Clear();
-        foreach (var u in _config.Users) _users.Add(u);
+            _users.Clear();
+            foreach (var u in _config.Users) _users.Add(u);
 
-        PopulateSettingsControls(_config.Server);
-        PopulateDashboardShares();
-        UpdateQuickAccessText();
+            CollectionViewSource.GetDefaultView(_shares)?.Refresh();
+            CollectionViewSource.GetDefaultView(_users)?.Refresh();
+
+            PopulateSettingsControls(_config.Server);
+            PopulateDashboardShares();
+            UpdateQuickAccessText();
+            _configLoaded = true;
+        }
+        finally
+        {
+            _isLoadingConfig = false;
+        }
     }
 
     private void PopulateSettingsControls(ServerSettings s)
@@ -598,6 +647,7 @@ public partial class MainWindow : Window
         if (!ok || status is null)
         {
             _isServerRunning = false;
+            _configLoaded = false;
             _lastStatus = null;
             SetStatusIndicator("SERVICE OFFLINE", "#EF4444", "#FCA5A5");
             StartStopBtn.Content = "Start Server";
@@ -616,6 +666,12 @@ public partial class MainWindow : Window
 
         _lastStatus = status;
         _isServerRunning = status.IsRunning;
+
+        if (!_configLoaded ||
+            (!_isSavingConfig && (_shares.Count != status.ShareCount || _users.Count != status.UserCount)))
+        {
+            await LoadConfigAsync();
+        }
 
         if (_isServerRunning)
         {
@@ -676,7 +732,7 @@ public partial class MainWindow : Window
             : "Built-in Windows file sharing is already active.";
 
         SyncSessionsFlickerFree(status.ActiveSessions);
-        UpdateSelectedSessionFiles();
+        RefreshOpenSessionDetailsOverlay();
         UpdateAboutEnvironmentSummary(status);
 
         if (_trayIcon is not null)
@@ -747,18 +803,26 @@ public partial class MainWindow : Window
 
     private async Task<bool> AutoSaveAndApplyAsync()
     {
-        _config.Shares = _shares.ToList();
-        _config.Users = _users.ToList();
-
-        var resp = await _pipe.SendCommandAsync(PipeCommands.SaveConfigAndReload, _config);
-        if (!resp.Success)
+        _isSavingConfig = true;
+        try
         {
-            await ShowInfoAsync("Could Not Apply Changes", resp.Message);
-        }
+            _config.Shares = _shares.ToList();
+            _config.Users = _users.ToList();
 
-        await LoadConfigAsync();
-        await RefreshStatusAsync();
-        return resp.Success;
+            var resp = await _pipe.SendCommandAsync(PipeCommands.SaveConfigAndReload, _config);
+            if (!resp.Success)
+            {
+                await ShowInfoAsync("Could Not Apply Changes", resp.Message);
+            }
+
+            await LoadConfigAsync();
+            await RefreshStatusAsync();
+            return resp.Success;
+        }
+        finally
+        {
+            _isSavingConfig = false;
+        }
     }
 
     private void SetStatusIndicator(string text, string dotHex, string textHex)
@@ -857,19 +921,195 @@ public partial class MainWindow : Window
         CopyLanPathBtn.Content = "Copy Path";
     }
 
-    private void SessionsGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => UpdateSelectedSessionFiles();
-
-    private void UpdateSelectedSessionFiles()
+    private void SessionsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (SessionsGrid.SelectedItem is not ActiveSessionDto session)
+        if (!IsInsideDataGridRow(e.OriginalSource as DependencyObject)) return;
+        if (SessionsGrid.SelectedItem is ActiveSessionDto session)
         {
-            SelectedSessionFilesText.Text = "Click any connected device above to see which files it currently has open.";
+            OpenSessionDetails(session);
+        }
+    }
+
+    private void ViewSessionDetailsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (SessionsGrid.SelectedItem is ActiveSessionDto session)
+        {
+            OpenSessionDetails(session);
+        }
+    }
+
+    private static bool IsInsideDataGridRow(DependencyObject? current)
+    {
+        while (current is not null)
+        {
+            if (current is System.Windows.Controls.DataGridRow) return true;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private void OpenSessionDetails(ActiveSessionDto session)
+    {
+        _inspectedSessionEndPoint = session.ClientEndPoint;
+        _inspectedSessionSnapshot = session;
+        PopulateSessionDetails(session, isConnected: true);
+        SessionDetailsOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void CloseSessionDetailsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SessionDetailsOverlay.Visibility = Visibility.Collapsed;
+        _inspectedSessionEndPoint = null;
+        _inspectedSessionSnapshot = null;
+    }
+
+    private void RefreshOpenSessionDetailsOverlay()
+    {
+        if (SessionDetailsOverlay.Visibility != Visibility.Visible || string.IsNullOrEmpty(_inspectedSessionEndPoint))
             return;
+
+        var live = _sessions.FirstOrDefault(s => string.Equals(s.ClientEndPoint, _inspectedSessionEndPoint, StringComparison.OrdinalIgnoreCase));
+        if (live is not null)
+        {
+            _inspectedSessionSnapshot = live;
+            PopulateSessionDetails(live, isConnected: true);
+        }
+        else if (_inspectedSessionSnapshot is not null)
+        {
+            PopulateSessionDetails(_inspectedSessionSnapshot, isConnected: false);
+        }
+    }
+
+    private void PopulateSessionDetails(ActiveSessionDto session, bool isConnected)
+    {
+        SessionDetailIpText.Text = session.ClientEndPoint;
+
+        var devicePart = string.IsNullOrWhiteSpace(session.MachineName) ? "Unknown Device" : session.MachineName;
+        SessionDetailDeviceUserText.Text = $"{devicePart} • {session.Username}";
+
+        var connectedSpan = DateTime.UtcNow - session.CreationTimeUtc;
+        if (connectedSpan < TimeSpan.Zero) connectedSpan = TimeSpan.Zero;
+        var ageText = connectedSpan.TotalHours >= 1
+            ? $"{(int)connectedSpan.TotalHours}h {connectedSpan.Minutes}m"
+            : connectedSpan.TotalMinutes >= 1
+                ? $"{connectedSpan.Minutes}m {connectedSpan.Seconds}s"
+                : $"{connectedSpan.Seconds}s";
+        SessionDetailProtoText.Text = $"{session.Dialect} • {ageText}";
+
+        if (isConnected)
+        {
+            SessionDetailStatusBadge.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#064E3B")!;
+            SessionDetailStatusDot.Fill = (SolidColorBrush)new BrushConverter().ConvertFromString("#10B981")!;
+            SessionDetailStatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#6EE7B7")!;
+            SessionDetailStatusText.Text = "CONNECTED";
+        }
+        else
+        {
+            SessionDetailStatusBadge.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#7F1D1D")!;
+            SessionDetailStatusDot.Fill = (SolidColorBrush)new BrushConverter().ConvertFromString("#EF4444")!;
+            SessionDetailStatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#FCA5A5")!;
+            SessionDetailStatusText.Text = "DISCONNECTED";
         }
 
-        SelectedSessionFilesText.Text = session.OpenFiles.Count == 0
-            ? $"{session.ClientEndPoint} ({session.Username}): No open files right now."
-            : $"{session.ClientEndPoint} Open Files: {string.Join(" | ", session.OpenFiles)}";
+        var grouped = BuildGroupedSessionFileRows(session.OpenFiles);
+        SessionDetailHandlesText.Text = grouped.Count == session.OpenFileCount
+            ? session.OpenFileCount.ToString()
+            : $"{session.OpenFileCount} ({grouped.Count} unique)";
+
+        _sessionDetailFiles.Clear();
+        foreach (var row in grouped)
+        {
+            _sessionDetailFiles.Add(row);
+        }
+
+        SessionDetailEmptyText.Visibility = _sessionDetailFiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static List<SessionFileDetailRow> BuildGroupedSessionFileRows(IEnumerable<string> rawEntries)
+    {
+        var readBg = (SolidColorBrush)new BrushConverter().ConvertFromString("#064E3B")!;
+        var readFg = (SolidColorBrush)new BrushConverter().ConvertFromString("#6EE7B7")!;
+        var writeBg = (SolidColorBrush)new BrushConverter().ConvertFromString("#78350F")!;
+        var writeFg = (SolidColorBrush)new BrushConverter().ConvertFromString("#FCD34D")!;
+        readBg.Freeze();
+        readFg.Freeze();
+        writeBg.Freeze();
+        writeFg.Freeze();
+
+        var parsed = new List<(string Path, string Access, string Duration)>();
+        foreach (var raw in rawEntries)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            int idx = raw.LastIndexOf(" [", StringComparison.Ordinal);
+            if (idx > 0 && raw.EndsWith(']'))
+            {
+                string path = raw[..idx];
+                string meta = raw[(idx + 2)..^1];
+                int comma = meta.IndexOf(',');
+                if (comma > 0)
+                {
+                    string access = meta[..comma].Trim();
+                    string dur = meta[(comma + 1)..].Trim();
+                    parsed.Add((path, access, dur));
+                    continue;
+                }
+            }
+            parsed.Add((raw, "Open", "-"));
+        }
+
+        return parsed
+            .GroupBy(x => (Path: x.Path.ToUpperInvariant(), Access: x.Access.ToUpperInvariant()))
+            .Select(g =>
+            {
+                var first = g.First();
+                int count = g.Count();
+                bool isWrite = first.Access.Contains("Write", StringComparison.OrdinalIgnoreCase);
+                string tooltip = count > 1
+                    ? $"{first.Path}\nAccess: {first.Access}\n{count} active handles ({string.Join(", ", g.Select(x => x.Duration))})"
+                    : $"{first.Path}\nAccess: {first.Access} • Open for {first.Duration}";
+
+                return new SessionFileDetailRow
+                {
+                    FilePath = first.Path,
+                    AccessLabel = first.Access,
+                    DurationLabel = first.Duration,
+                    HandleCount = count,
+                    TooltipText = tooltip,
+                    AccessBg = isWrite ? writeBg : readBg,
+                    AccessFg = isWrite ? writeFg : readFg
+                };
+            })
+            .ToList();
+    }
+
+    private async void CopySessionDetailsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_inspectedSessionSnapshot is null) return;
+
+        var lines = new List<string>
+        {
+            $"Session: {SessionDetailIpText.Text} ({SessionDetailStatusText.Text})",
+            $"Device / User: {SessionDetailDeviceUserText.Text}",
+            $"Protocol & Age: {SessionDetailProtoText.Text}",
+            $"Open Handles: {SessionDetailHandlesText.Text}"
+        };
+
+        if (_sessionDetailFiles.Count > 0)
+        {
+            lines.Add("Open Files:");
+            foreach (var f in _sessionDetailFiles)
+            {
+                var countSuffix = f.HandleCount > 1 ? $" x{f.HandleCount}" : string.Empty;
+                lines.Add($"  - {f.FilePath} [{f.AccessLabel}, {f.DurationLabel}{countSuffix}]");
+            }
+        }
+
+        Wpf.Clipboard.SetText(string.Join(Environment.NewLine, lines));
+        CopySessionDetailsBtn.Content = "Copied!";
+        await Task.Delay(1200);
+        CopySessionDetailsBtn.Content = "Copy Session Info";
     }
 
     private async void DisconnectClientBtn_Click(object sender, RoutedEventArgs e)
@@ -1002,7 +1242,11 @@ public partial class MainWindow : Window
     }
 
     private void AddShareModalBtn_Click(object sender, RoutedEventArgs e) => OpenShareOverlay(-1, null);
-    private void SharesGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) => EditShareBtn_Click(sender, e);
+    private void SharesGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideInteractiveRowControl(e.OriginalSource as DependencyObject)) return;
+        EditShareBtn_Click(sender, e);
+    }
 
     private async void EditShareBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1183,6 +1427,53 @@ public partial class MainWindow : Window
         }
     }
 
+    // --- Shared DataGrid Right-Click Selection & Guard ---
+    private void DataGrid_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var current = e.OriginalSource as DependencyObject;
+        while (current is not null && current is not System.Windows.Controls.DataGridRow)
+        {
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        if (current is System.Windows.Controls.DataGridRow row)
+        {
+            row.IsSelected = true;
+            row.Focus();
+        }
+        else if (sender is System.Windows.Controls.DataGrid grid)
+        {
+            grid.SelectedItem = null;
+        }
+    }
+
+    private void DataGrid_ContextMenuOpening(object sender, System.Windows.Controls.ContextMenuEventArgs e)
+    {
+        if (sender is System.Windows.Controls.DataGrid grid && grid.SelectedItem is null)
+        {
+            e.Handled = true;
+        }
+    }
+
+    private async void ShareActiveCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox cb && cb.DataContext is ShareConfig share)
+        {
+            share.IsEnabled = cb.IsChecked == true;
+            await AutoSaveAndApplyAsync();
+        }
+    }
+
+    private async void RemoveShareRowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.DataContext is ShareConfig share)
+        {
+            await RemoveShareAsync(share);
+        }
+    }
+
     private async void ToggleShareBtn_Click(object sender, RoutedEventArgs e)
     {
         if (SharesGrid.SelectedItem is ShareConfig selected)
@@ -1196,19 +1487,45 @@ public partial class MainWindow : Window
     {
         if (SharesGrid.SelectedItem is ShareConfig selected)
         {
-            if (!await ShowConfirmAsync("Remove Share", $"Stop sharing '{selected.Name}'? (Your files on disk will NOT be deleted.)", "Remove"))
-            {
-                return;
-            }
-
-            _shares.Remove(selected);
-            await AutoSaveAndApplyAsync();
+            await RemoveShareAsync(selected);
         }
+    }
+
+    private async Task RemoveShareAsync(ShareConfig share)
+    {
+        if (!await ShowConfirmAsync("Remove Share", $"Stop sharing '{share.Name}'? (Your files on disk will NOT be deleted.)", "Remove"))
+        {
+            return;
+        }
+
+        _shares.Remove(share);
+        await AutoSaveAndApplyAsync();
     }
 
     // --- Users (In-Window Overlay Modal) ---
     private void AddUserModalBtn_Click(object sender, RoutedEventArgs e) => OpenUserOverlay(-1, null);
-    private void UsersGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) => EditUserModalBtn_Click(sender, e);
+    private void UsersGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideInteractiveRowControl(e.OriginalSource as DependencyObject)) return;
+        EditUserModalBtn_Click(sender, e);
+    }
+
+    private static bool IsInsideInteractiveRowControl(DependencyObject? current)
+    {
+        while (current is not null && current is not System.Windows.Controls.DataGridRow)
+        {
+            if (current is System.Windows.Controls.CheckBox or System.Windows.Controls.Primitives.ButtonBase)
+            {
+                return true;
+            }
+
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
 
     private async void EditUserModalBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1315,6 +1632,23 @@ public partial class MainWindow : Window
         await AutoSaveAndApplyAsync();
     }
 
+    private async void UserActiveCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox cb && cb.DataContext is UserConfig user)
+        {
+            user.IsEnabled = cb.IsChecked == true;
+            await AutoSaveAndApplyAsync();
+        }
+    }
+
+    private async void RemoveUserRowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.DataContext is UserConfig user)
+        {
+            await RemoveUserAsync(user);
+        }
+    }
+
     private async void ToggleUserBtn_Click(object sender, RoutedEventArgs e)
     {
         if (UsersGrid.SelectedItem is UserConfig selected)
@@ -1328,24 +1662,33 @@ public partial class MainWindow : Window
     {
         if (UsersGrid.SelectedItem is UserConfig selected)
         {
-            if (_users.Count <= 1)
-            {
-                if (!await ShowConfirmAsync("Remove Last User", "Removing the last user will stop file sharing and return to the Welcome setup screen.\n\nContinue?", "Remove"))
-                {
-                    return;
-                }
-            }
-
-            // Clean stale user references from all shares before saving
-            foreach (var share in _shares)
-            {
-                share.ReadOnlyUsers.RemoveAll(u => string.Equals(u, selected.Username, StringComparison.OrdinalIgnoreCase));
-                share.ReadWriteUsers.RemoveAll(u => string.Equals(u, selected.Username, StringComparison.OrdinalIgnoreCase));
-            }
-
-            _users.Remove(selected);
-            await AutoSaveAndApplyAsync();
+            await RemoveUserAsync(selected);
         }
+    }
+
+    private async Task RemoveUserAsync(UserConfig user)
+    {
+        if (_users.Count <= 1)
+        {
+            if (!await ShowConfirmAsync("Remove Last User", "Removing the last user will stop file sharing and return to the Welcome setup screen.\n\nContinue?", "Remove"))
+            {
+                return;
+            }
+        }
+        else if (!await ShowConfirmAsync("Remove User", $"Remove user '{user.Username}'?", "Remove"))
+        {
+            return;
+        }
+
+        // Clean stale user references from all shares before saving
+        foreach (var share in _shares)
+        {
+            share.ReadOnlyUsers.RemoveAll(u => string.Equals(u, user.Username, StringComparison.OrdinalIgnoreCase));
+            share.ReadWriteUsers.RemoveAll(u => string.Equals(u, user.Username, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _users.Remove(user);
+        await AutoSaveAndApplyAsync();
     }
 
     // --- Server Settings, Port 445 & Encrypted Backup ---
