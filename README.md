@@ -5,7 +5,7 @@
 <h1 align="center">OpenSMB</h1>
 
 <p align="center">
-  <strong>Unlimited local network SMB2/SMB3 file server &amp; folder sharing control panel for Windows 10 &amp; 11</strong>
+  <strong>Full-control, fully manageable SMB2/SMB3 file server &amp; folder sharing dashboard for Windows 10 &amp; 11</strong>
 </p>
 
 <p align="center">
@@ -24,20 +24,21 @@
 
 ---
 
-**OpenSMB** is a free, open-source `.NET 8` SMB2/SMB3 file server and modern dark-themed desktop control panel for **Windows 10 and Windows 11**. Windows's built-in file sharing (`LanmanServer` / `srv2.sys`) enforces a hard cap of **20 concurrent inbound connections**. OpenSMB replaces that bottleneck in user space using `SMBLibrary` and `NTDirectoryFileSystem` over standard **TCP Port 445**—letting unlimited LAN devices connect via **Windows File Explorer** (`\\<Host-IP>\Share`), **Mapped Network Drives** (`Z:\`), macOS Finder, Linux, Android, and iOS.
+**OpenSMB** is a free, open-source `.NET 8` SMB2/SMB3 file server and dark-themed management dashboard for **Windows 10 and Windows 11**. It gives you **complete, centralized control** over local network file sharing—manage user accounts, per-folder Read/Write permissions, hybrid IP Allow + Block rules, per-client Read/Write speed caps, live 10-minute Disk I/O graphs, real-time connected sessions &amp; open file handles, persistent logs, and encrypted backups from one clean interface—without the 20-session limit of built-in Windows `LanmanServer` (`srv2.sys`). Clients connect natively over **TCP Port 445** via **Windows File Explorer** (`\\<Host-IP>\Share`), **Mapped Network Drives** (`Z:\`), macOS, Linux, Android, and iOS.
 
 ---
 
-## Why OpenSMB? (Windows Sharing vs OpenSMB)
+## Full Control vs. Built-in Windows Sharing
 
-| Capability | Built-in Windows Sharing (`LanmanServer`) | **OpenSMB** |
+| Area | Built-in Windows Sharing (`LanmanServer`) | **OpenSMB** |
 | :--- | :--- | :--- |
-| Concurrent Inbound Connections | Capped at **20 sessions** | **Unlimited** concurrent LAN sessions |
-| Hybrid IP Access Control | Windows Firewall rules only | Live **Allow + Block IP/CIDR rules** together |
-| Per-User Folder Permissions | Complex NTFS + Share ACLs | Clean per-share **Read-Only / Read & Write** UI |
-| Bandwidth Limits | None | Live **Max Read / Write speed caps (MB/s)** |
-| Live Monitoring | Basic Computer Management MMC | **10-min Disk I/O graph**, live sessions & open-file popup |
-| Config Migration | Manual registry/share setup | **AES-256-GCM encrypted backup** (`.opensmb`) |
+| User &amp; Share Management | Scattered across Windows menus &amp; NTFS dialogs | **Centralized dashboard** with instant live updates (no restarts) |
+| Per-User Folder Permissions | Complex NTFS + Share ACL setup | Clean per-folder **Read-Only / Read &amp; Write / Custom** access |
+| IP Access Control | Separate Windows Firewall rules only | **Hybrid Allow + Block IP/CIDR lists** applied live |
+| Bandwidth &amp; Idle Control | None | Live **Max Read / Write caps (MB/s)** + **Idle Disconnect** |
+| Live Session &amp; Disk Visibility | Basic Computer Management MMC | **10-min Disk I/O graph**, 1s sessions &amp; **Session Details** popup |
+| Audit Logs &amp; Backups | Scattered Windows Event Logs | **Persistent rotating logs** (time-filtered) + **AES-256-GCM backups** |
+| Concurrent Inbound Sessions | Hard-capped at **20 sessions** | **Unlimited** concurrent LAN connections |
 
 ---
 
