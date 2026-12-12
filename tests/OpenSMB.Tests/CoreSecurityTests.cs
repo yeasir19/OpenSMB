@@ -181,8 +181,12 @@ public sealed class CoreSecurityTests : IDisposable
         {
             Server = new ServerSettings
             {
-                MaxReadMbPerSec = 25,
-                MaxWriteMbPerSec = 10,
+                MaxReadMbPerSec = 300,
+                MaxWriteMbPerSec = 150,
+                MinFreeDiskGb = 10,
+                EnableAutoBan = true,
+                AutoBanMaxAttempts = 4,
+                AutoBanDurationMinutes = 30,
                 EnableIpFilter = true,
                 AllowedIpRules = { "192.168.1.0/24" },
                 BlockedIpRules = { "192.168.1.50" }
@@ -196,13 +200,37 @@ public sealed class CoreSecurityTests : IDisposable
 
         var restored = ConfigBackupService.ImportFromJson(backupJson, "StrongPass!2026");
         Assert.Equal("BackupUser!99", restored.Users[0].Password);
-        Assert.Equal(25, restored.Server.MaxReadMbPerSec);
-        Assert.Equal(10, restored.Server.MaxWriteMbPerSec);
+        Assert.Equal(300, restored.Server.MaxReadMbPerSec);
+        Assert.Equal(150, restored.Server.MaxWriteMbPerSec);
+        Assert.Equal(10, restored.Server.MinFreeDiskGb);
+        Assert.True(restored.Server.EnableAutoBan);
+        Assert.Equal(4, restored.Server.AutoBanMaxAttempts);
+        Assert.Equal(30, restored.Server.AutoBanDurationMinutes);
         Assert.True(restored.Server.EnableIpFilter);
         Assert.Contains("192.168.1.0/24", restored.Server.AllowedIpRules);
         Assert.Contains("192.168.1.50", restored.Server.BlockedIpRules);
         Assert.Equal("Work", restored.Shares[0].Name);
 
         Assert.Throws<UnauthorizedAccessException>(() => ConfigBackupService.ImportFromJson(backupJson, "WrongPass"));
+    }
+
+    [Fact]
+    public void ConfigStore_PersistsAndNormalizesLowDiskAndAutoBanSettings()
+    {
+        var store = new ConfigStore(Path.Combine(_tempDir, "config.json"));
+        var loaded = store.LoadOrCreateDefault();
+        loaded.Server.MinFreeDiskGb = -5;
+        loaded.Server.EnableAutoBan = false;
+        loaded.Server.AutoBanMaxAttempts = 1;
+        loaded.Server.AutoBanDurationMinutes = 9999;
+        loaded.Server.MaxReadMbPerSec = 1000;
+        store.Save(loaded);
+
+        var reloaded = new ConfigStore(Path.Combine(_tempDir, "config.json")).LoadOrCreateDefault();
+        Assert.Equal(0, reloaded.Server.MinFreeDiskGb);
+        Assert.False(reloaded.Server.EnableAutoBan);
+        Assert.Equal(2, reloaded.Server.AutoBanMaxAttempts);
+        Assert.Equal(1440, reloaded.Server.AutoBanDurationMinutes);
+        Assert.Equal(1000, reloaded.Server.MaxReadMbPerSec);
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging;
 using OpenSMB.Core.Models;
@@ -20,10 +21,12 @@ public sealed class OpenSmbServerEngine : IDisposable
     private readonly Port445Manager _port445Manager;
     private readonly ILogger<OpenSmbServerEngine> _logger;
     private readonly TransferStats _transferStats = new();
+    private readonly BruteForceTracker _bruteForceTracker = new();
     private readonly object _sync = new();
 
     private SMBServer? _server;
     private SMBShareCollection? _activeShares;
+    private IPEndPoint? _lastAcceptedEndPoint;
     private readonly Dictionary<string, string> _mountedSharePaths = new(StringComparer.OrdinalIgnoreCase);
     private AppConfig _currentConfig;
     private bool _isRunning;
@@ -113,9 +116,10 @@ public sealed class OpenSmbServerEngine : IDisposable
             {
                 var authProvider = new IndependentNTLMAuthenticationProvider(
                     GetUserPassword,
-                    maxLoginAttemptsInWindow: 10,
+                    maxLoginAttemptsInWindow: 1000,
                     loginWindowDuration: TimeSpan.FromMinutes(5));
-                var gssProvider = new GSSProvider(authProvider);
+                var auditingAuth = new AuditingNtlmMechanism(authProvider, HandleNtlmAuthResult);
+                var gssProvider = new GSSProvider(auditingAuth);
 
                 _activeShares = BuildShares(_currentConfig.Shares);
                 var bindIp = IPAddress.TryParse(settings.BindAddress, out var parsedIp)
@@ -126,6 +130,16 @@ public sealed class OpenSmbServerEngine : IDisposable
                 _server.ConnectionRequested += (_, args) =>
                 {
                     var snapshot = _currentConfig.Server;
+                    if (snapshot.EnableAutoBan && _bruteForceTracker.IsBanned(args.IPEndPoint.Address, out var ban))
+                    {
+                        args.Accept = false;
+                        _logger.LogWarning(
+                            "[SECURITY] Rejected SMB connection from auto-banned IP {RemoteEndPoint} (expires {ExpiresAtUtc:HH:mm:ss} UTC)",
+                            args.IPEndPoint,
+                            ban!.ExpiresAtUtc);
+                        return;
+                    }
+
                     bool allowed = IpFilterEvaluator.IsAllowed(
                         args.IPEndPoint.Address,
                         snapshot.EnableIpFilter,
@@ -139,6 +153,7 @@ public sealed class OpenSmbServerEngine : IDisposable
                     }
                     else
                     {
+                        _lastAcceptedEndPoint = args.IPEndPoint;
                         _logger.LogInformation("Incoming SMB connection from {RemoteEndPoint}", args.IPEndPoint);
                     }
                 };
@@ -355,7 +370,8 @@ public sealed class OpenSmbServerEngine : IDisposable
                 TotalBytesRead = _transferStats.TotalBytesRead,
                 TotalBytesWritten = _transferStats.TotalBytesWritten,
                 ReadBytesPerSec = _isRunning ? _lastReadBytesPerSec : 0,
-                WriteBytesPerSec = _isRunning ? _lastWriteBytesPerSec : 0
+                WriteBytesPerSec = _isRunning ? _lastWriteBytesPerSec : 0,
+                AutoBannedIps = settings.EnableAutoBan ? _bruteForceTracker.GetActiveBans() : new List<AutoBannedIpDto>()
             };
 
             if (_isRunning && _server is not null)
@@ -463,6 +479,123 @@ public sealed class OpenSmbServerEngine : IDisposable
         return $"{elapsed.Seconds}s";
     }
 
+    public (bool Success, string Message) UnbanIp(string ipAddress)
+    {
+        bool removed = _bruteForceTracker.Unban(ipAddress);
+        if (removed)
+        {
+            _logger.LogInformation("[SECURITY] Administrator unbanned IP {IpAddress}.", ipAddress.Trim());
+            return (true, $"Unbanned {ipAddress.Trim()}.");
+        }
+
+        return (true, $"{ipAddress.Trim()} was not banned.");
+    }
+
+    public (bool Success, string Message) UnbanAllIps()
+    {
+        int count = _bruteForceTracker.UnbanAll();
+        if (count > 0)
+        {
+            _logger.LogInformation("[SECURITY] Administrator cleared {Count} auto-banned IP(s).", count);
+        }
+        return (true, count > 0 ? $"Cleared {count} auto-banned IP(s)." : "No active auto-bans.");
+    }
+
+    private void HandleNtlmAuthResult(object? authContext, string userName, NTStatus status)
+    {
+        var remoteEp = ResolveClientEndPoint(authContext) ?? _lastAcceptedEndPoint;
+        if (remoteEp is null) return;
+
+        if (status == NTStatus.STATUS_SUCCESS)
+        {
+            _bruteForceTracker.RecordSuccess(remoteEp.Address);
+            return;
+        }
+
+        var settings = _currentConfig.Server;
+        if (!settings.EnableAutoBan)
+        {
+            _logger.LogWarning("[SECURITY] Failed SMB login for user '{User}' from {RemoteEndPoint} ({Status})", userName, remoteEp, status);
+            return;
+        }
+
+        var (newlyBanned, attempts, expiresAtUtc) = _bruteForceTracker.RecordFailure(
+            remoteEp.Address,
+            settings.AutoBanMaxAttempts,
+            windowMinutes: 5,
+            banDurationMinutes: settings.AutoBanDurationMinutes);
+
+        if (attempts > 0)
+        {
+            _logger.LogWarning(
+                "[SECURITY] Failed SMB login for user '{User}' from {RemoteEndPoint} ({Attempts}/{Max})",
+                userName,
+                remoteEp,
+                attempts,
+                settings.AutoBanMaxAttempts);
+        }
+
+        if (newlyBanned)
+        {
+            var normalizedIp = BruteForceTracker.NormalizeIp(remoteEp.Address) ?? remoteEp.Address.ToString();
+            _logger.LogWarning(
+                "[SECURITY] Auto-banned IP {IpAddress} for {Minutes} minute(s) after {Attempts} failed login attempts (expires {ExpiresAtUtc:HH:mm:ss} UTC).",
+                normalizedIp,
+                settings.AutoBanDurationMinutes,
+                attempts,
+                expiresAtUtc);
+
+            try
+            {
+                _server?.TerminateConnection(remoteEp);
+            }
+            catch
+            {
+                // Ignore disconnect errors if client already closed socket
+            }
+        }
+    }
+
+    private static readonly FieldInfo? ServerConnManagerField =
+        typeof(SMBServer).GetField("m_connectionManager", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? ConnMgrListField =
+        typeof(SMBServer).Assembly.GetType("SMBLibrary.Server.ConnectionManager")
+            ?.GetField("m_activeConnections", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly PropertyInfo? ConnStateEndPointProp =
+        typeof(SMBServer).Assembly.GetType("SMBLibrary.Server.ConnectionState")
+            ?.GetProperty("ClientEndPoint", BindingFlags.Public | BindingFlags.Instance);
+    private static readonly FieldInfo? ConnStateAuthCtxField =
+        typeof(SMBServer).Assembly.GetType("SMBLibrary.Server.ConnectionState")
+            ?.GetField("AuthenticationContext", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? GssMechanismContextField =
+        typeof(GSSContext).GetField("MechanismContext", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private IPEndPoint? ResolveClientEndPoint(object? mechanismContext)
+    {
+        if (mechanismContext is null || _server is null) return null;
+        try
+        {
+            var mgr = ServerConnManagerField?.GetValue(_server);
+            if (mgr is null || ConnMgrListField?.GetValue(mgr) is not IEnumerable list) return null;
+
+            // Snapshot references cleanly
+            foreach (var conn in list.Cast<object>().ToArray())
+            {
+                var gssCtx = ConnStateAuthCtxField?.GetValue(conn) as GSSContext;
+                var ctx = gssCtx is not null ? GssMechanismContextField?.GetValue(gssCtx) : null;
+                if (ReferenceEquals(ctx, mechanismContext))
+                {
+                    return ConnStateEndPointProp?.GetValue(conn) as IPEndPoint;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to _lastAcceptedEndPoint safely
+        }
+        return null;
+    }
+
     private string? GetUserPassword(string userName)
     {
         var snapshot = _currentConfig;
@@ -548,7 +681,13 @@ public sealed class OpenSmbServerEngine : IDisposable
         Directory.CreateDirectory(normalizedPath);
 
         var rawStore = new NTDirectoryFileSystem(normalizedPath);
-        var auditedStore = new ObservableFileStore(shareName, rawStore, _transferStats, _logger);
+        var auditedStore = new ObservableFileStore(
+            shareName,
+            normalizedPath,
+            rawStore,
+            _transferStats,
+            () => (long)_currentConfig.Server.MinFreeDiskGb * 1024L * 1024 * 1024,
+            _logger);
         var share = new FileSystemShare(shareName, auditedStore);
 
         share.AccessRequested += (_, args) =>

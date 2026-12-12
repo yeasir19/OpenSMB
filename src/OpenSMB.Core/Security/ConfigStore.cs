@@ -84,6 +84,9 @@ public sealed class ConfigStore
             config.Users ??= new List<UserConfig>();
             config.Shares ??= new List<ShareConfig>();
             config.Server.Port = FixedSmbPort;
+            config.Server.MinFreeDiskGb = Math.Max(0, config.Server.MinFreeDiskGb);
+            if (config.Server.AutoBanMaxAttempts <= 0) config.Server.AutoBanMaxAttempts = 5;
+            if (config.Server.AutoBanDurationMinutes <= 0) config.Server.AutoBanDurationMinutes = 15;
 
             bool needsMigrationSave = false;
             foreach (var user in config.Users)
@@ -155,7 +158,11 @@ public sealed class ConfigStore
                     IpFilterMode = (incomingConfig.Server?.EnableIpFilter ?? false) ? IpFilterModes.Hybrid : IpFilterModes.Disabled,
                     IpRules = new List<string>(),
                     MaxReadMbPerSec = Math.Max(0, incomingConfig.Server?.MaxReadMbPerSec ?? 0),
-                    MaxWriteMbPerSec = Math.Max(0, incomingConfig.Server?.MaxWriteMbPerSec ?? 0)
+                    MaxWriteMbPerSec = Math.Max(0, incomingConfig.Server?.MaxWriteMbPerSec ?? 0),
+                    MinFreeDiskGb = Math.Max(0, incomingConfig.Server?.MinFreeDiskGb ?? 0),
+                    EnableAutoBan = incomingConfig.Server?.EnableAutoBan ?? true,
+                    AutoBanMaxAttempts = Math.Clamp(incomingConfig.Server?.AutoBanMaxAttempts ?? 5, 2, 50),
+                    AutoBanDurationMinutes = Math.Clamp(incomingConfig.Server?.AutoBanDurationMinutes ?? 15, 1, 1440)
                 },
                 Users = new List<UserConfig>(),
                 Shares = new List<ShareConfig>()
@@ -256,7 +263,11 @@ public sealed class ConfigStore
                 IpFilterMode = source.Server.IpFilterMode,
                 IpRules = new List<string>(source.Server.IpRules ?? new List<string>()),
                 MaxReadMbPerSec = source.Server.MaxReadMbPerSec,
-                MaxWriteMbPerSec = source.Server.MaxWriteMbPerSec
+                MaxWriteMbPerSec = source.Server.MaxWriteMbPerSec,
+                MinFreeDiskGb = source.Server.MinFreeDiskGb,
+                EnableAutoBan = source.Server.EnableAutoBan,
+                AutoBanMaxAttempts = source.Server.AutoBanMaxAttempts,
+                AutoBanDurationMinutes = source.Server.AutoBanDurationMinutes
             },
             Users = source.Users.Select(u => new UserConfig
             {

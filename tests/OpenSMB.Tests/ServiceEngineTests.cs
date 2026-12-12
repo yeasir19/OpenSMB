@@ -152,4 +152,115 @@ public sealed class ServiceEngineTests : IDisposable
 
         Assert.Contains(restoredLines, l => l.Contains("Persistent entry before service restart", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void BruteForceTracker_BansExpiresExemptsLoopbackAndUnbans()
+    {
+        var tracker = new BruteForceTracker();
+        var t0 = new DateTimeOffset(2026, 12, 12, 10, 0, 0, TimeSpan.Zero);
+        var attacker = System.Net.IPAddress.Parse("192.168.1.44");
+        var mappedAttacker = System.Net.IPAddress.Parse("::ffff:192.168.1.44");
+
+        // Loopback is always exempt
+        for (int i = 0; i < 10; i++)
+        {
+            var (loopBanned, _, _) = tracker.RecordFailure(System.Net.IPAddress.Loopback, 3, 5, 15, t0);
+            Assert.False(loopBanned);
+        }
+        Assert.False(tracker.IsBanned(System.Net.IPAddress.IPv6Loopback, out _, t0));
+
+        // 3 failures within window trigger ban on 3rd attempt
+        Assert.False(tracker.RecordFailure(attacker, 3, 5, 15, t0).NewlyBanned);
+        Assert.False(tracker.RecordFailure(mappedAttacker, 3, 5, 15, t0.AddSeconds(10)).NewlyBanned);
+        var third = tracker.RecordFailure(attacker, 3, 5, 15, t0.AddSeconds(20));
+        Assert.True(third.NewlyBanned);
+        Assert.Equal(3, third.Attempts);
+
+        Assert.True(tracker.IsBanned(mappedAttacker, out var banRecord, t0.AddMinutes(5)));
+        Assert.Equal("192.168.1.44", banRecord!.IpAddress);
+        Assert.Single(tracker.GetActiveBans(t0.AddMinutes(5)));
+
+        // Already banned should not fire NewlyBanned again
+        Assert.False(tracker.RecordFailure(attacker, 3, 5, 15, t0.AddMinutes(6)).NewlyBanned);
+
+        // Expires after 15 minutes
+        Assert.False(tracker.IsBanned(attacker, out _, t0.AddSeconds(20).AddMinutes(16)));
+        Assert.Empty(tracker.GetActiveBans(t0.AddSeconds(20).AddMinutes(16)));
+
+        // Re-ban then test Unban + RecordSuccess + UnbanAll
+        var secondIp = System.Net.IPAddress.Parse("10.0.0.9");
+        tracker.RecordFailure(secondIp, 2, 5, 10, t0);
+        tracker.RecordSuccess(secondIp); // resets count
+        Assert.False(tracker.RecordFailure(secondIp, 2, 5, 10, t0.AddSeconds(5)).NewlyBanned);
+        Assert.True(tracker.RecordFailure(secondIp, 2, 5, 10, t0.AddSeconds(6)).NewlyBanned);
+        Assert.True(tracker.Unban("10.0.0.9"));
+        Assert.False(tracker.IsBanned(secondIp, out _, t0.AddSeconds(7)));
+
+        tracker.RecordFailure(attacker, 2, 5, 10, t0);
+        tracker.RecordFailure(attacker, 2, 5, 10, t0.AddSeconds(1));
+        Assert.Equal(1, tracker.UnbanAll());
+        Assert.Empty(tracker.GetActiveBans(t0.AddSeconds(2)));
+    }
+
+    [Fact]
+    public void ObservableFileStore_EnforcesLowDiskWriteProtectionWhileAllowingReads()
+    {
+        Directory.CreateDirectory(_tempDir);
+        long minFreeBytes = 0;
+        var inner = new NTDirectoryFileSystem(_tempDir);
+        var stats = new TransferStats();
+        var store = new ObservableFileStore("ProtectShare", _tempDir, inner, stats, () => minFreeBytes, NullLogger.Instance);
+        var sec = new SecurityContext("alice", "WORKGROUP", null, null, null);
+
+        // First create a readable file while threshold is disabled
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var seedHandle,
+            out _,
+            "existing.txt",
+            AccessMask.GENERIC_READ | AccessMask.GENERIC_WRITE,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OVERWRITE_IF,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+
+        var initialBytes = "Existing data"u8.ToArray();
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.WriteFile(out _, seedHandle, 0, initialBytes));
+
+        // Enable an impossibly high threshold (100 TB) so any real disk is below minimum free space
+        minFreeBytes = 100L * 1024 * 1024 * 1024 * 1024;
+
+        // Open handle WriteFile must be blocked with STATUS_DISK_FULL
+        Assert.Equal(NTStatus.STATUS_DISK_FULL, store.WriteFile(out var blockedWritten, seedHandle, initialBytes.Length, "more"u8.ToArray()));
+        Assert.Equal(0, blockedWritten);
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(seedHandle));
+
+        // New write-intent CreateFile must fail with STATUS_DISK_FULL
+        var newWriteCreate = store.CreateFile(
+            out _,
+            out _,
+            "blocked.txt",
+            AccessMask.GENERIC_WRITE,
+            FileAttributes.Normal,
+            ShareAccess.Read,
+            CreateDisposition.FILE_CREATE,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec);
+        Assert.Equal(NTStatus.STATUS_DISK_FULL, newWriteCreate);
+
+        // Existing read-only open + ReadFile must continue working
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var readHandle,
+            out _,
+            "existing.txt",
+            AccessMask.GENERIC_READ,
+            FileAttributes.Normal,
+            ShareAccess.Read,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.ReadFile(out var readBack, readHandle, 0, initialBytes.Length));
+        Assert.Equal(initialBytes, readBack);
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(readHandle));
+    }
 }

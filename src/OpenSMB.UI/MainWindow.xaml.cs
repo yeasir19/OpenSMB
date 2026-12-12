@@ -27,7 +27,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.5.1";
+    private const string AppVersion = "v1.5.2";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -98,6 +98,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<UserConfig> _users = new();
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
     private readonly ObservableCollection<SessionFileDetailRow> _sessionDetailFiles = new();
+    private readonly ObservableCollection<AutoBannedIpDto> _autoBannedIps = new();
+    private readonly HashSet<string> _notifiedAutoBans = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<EndpointOption> _endpointOptions = new();
     private string? _inspectedSessionEndPoint;
     private ActiveSessionDto? _inspectedSessionSnapshot;
@@ -127,6 +129,7 @@ public partial class MainWindow : Window
         UsersGrid.ItemsSource = _users;
         ModalUserPermGrid.ItemsSource = _sharePermissionRows;
         SessionFilesList.ItemsSource = _sessionDetailFiles;
+        AutoBannedIpsList.ItemsSource = _autoBannedIps;
 
         CollectionViewSource.GetDefaultView(_shares).Filter = FilterShareItem;
         CollectionViewSource.GetDefaultView(_users).Filter = FilterUserItem;
@@ -543,6 +546,7 @@ public partial class MainWindow : Window
     {
         ShowPage(PageShares, NavSharesBtn);
         if (!_configLoaded) await LoadConfigAsync();
+        else CollectionViewSource.GetDefaultView(_shares)?.Refresh();
     }
     private async void NavUsersBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -629,6 +633,15 @@ public partial class MainWindow : Window
         SelectDoubleComboItem(SettingMaxReadCombo, s.MaxReadMbPerSec);
         SelectDoubleComboItem(SettingMaxWriteCombo, s.MaxWriteMbPerSec);
 
+        SettingMinFreeDiskCombo.SelectedValue = s.MinFreeDiskGb.ToString();
+        if (SettingMinFreeDiskCombo.SelectedIndex < 0) SettingMinFreeDiskCombo.SelectedIndex = 0;
+
+        EnableAutoBanCheck.IsChecked = s.EnableAutoBan;
+        AutoBanMaxAttemptsCombo.SelectedValue = s.AutoBanMaxAttempts.ToString();
+        if (AutoBanMaxAttemptsCombo.SelectedIndex < 0) AutoBanMaxAttemptsCombo.SelectedIndex = 1;
+        AutoBanDurationCombo.SelectedValue = s.AutoBanDurationMinutes.ToString();
+        if (AutoBanDurationCombo.SelectedIndex < 0) AutoBanDurationCombo.SelectedIndex = 1;
+
         EnableIpFilterCheck.IsChecked = s.EnableIpFilter;
         AllowedIpRulesBox.Text = string.Join(Environment.NewLine, s.AllowedIpRules ?? new List<string>());
         BlockedIpRulesBox.Text = string.Join(Environment.NewLine, s.BlockedIpRules ?? new List<string>());
@@ -653,6 +666,9 @@ public partial class MainWindow : Window
             StartStopBtn.Content = "Start Server";
             KpiPort445.Text = "Service offline";
             RebootBanner.Visibility = Visibility.Collapsed;
+            AutoBanAlertBanner.Visibility = Visibility.Collapsed;
+            AutoBanListSection.Visibility = Visibility.Collapsed;
+            _autoBannedIps.Clear();
             SetupOverlay.Visibility = Visibility.Collapsed;
             ToolsPortDetailText.Text = msg;
             UseOpenSmbPortBtn.IsEnabled = false;
@@ -732,6 +748,7 @@ public partial class MainWindow : Window
             : "Built-in Windows file sharing is already active.";
 
         SyncSessionsFlickerFree(status.ActiveSessions);
+        SyncAutoBanUi(status.AutoBannedIps ?? new List<AutoBannedIpDto>());
         RefreshOpenSessionDetailsOverlay();
         UpdateAboutEnvironmentSummary(status);
 
@@ -784,20 +801,62 @@ public partial class MainWindow : Window
             if (identical) return;
         }
 
-        string? selectedEp = (SessionsGrid.SelectedItem as ActiveSessionDto)?.ClientEndPoint;
+        var selectedEps = SessionsGrid.SelectedItems
+            .OfType<ActiveSessionDto>()
+            .Select(s => s.ClientEndPoint)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         _sessions.Clear();
         foreach (var s in latest)
         {
             _sessions.Add(s);
         }
 
-        if (!string.IsNullOrEmpty(selectedEp))
+        if (selectedEps.Count > 0)
         {
-            var match = _sessions.FirstOrDefault(s => s.ClientEndPoint == selectedEp);
-            if (match is not null)
+            foreach (var match in _sessions.Where(s => selectedEps.Contains(s.ClientEndPoint)))
             {
-                SessionsGrid.SelectedItem = match;
+                SessionsGrid.SelectedItems.Add(match);
             }
+        }
+    }
+
+    private void SyncAutoBanUi(List<AutoBannedIpDto> activeBans)
+    {
+        _autoBannedIps.Clear();
+        foreach (var ban in activeBans)
+        {
+            _autoBannedIps.Add(ban);
+        }
+
+        if (_autoBannedIps.Count > 0)
+        {
+            AutoBanAlertBanner.Visibility = Visibility.Visible;
+            AutoBanListSection.Visibility = Visibility.Visible;
+            AutoBanBannerText.Text = _autoBannedIps.Count == 1
+                ? $"IP {_autoBannedIps[0].IpAddress} was temporarily auto-banned ({_autoBannedIps[0].RemainingLabel} left) after {_autoBannedIps[0].FailedAttempts} failed logins."
+                : $"{_autoBannedIps.Count} IPs are temporarily auto-banned after repeated failed logins.";
+
+            var activeSet = _autoBannedIps.Select(b => b.IpAddress).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _notifiedAutoBans.RemoveWhere(ip => !activeSet.Contains(ip));
+
+            foreach (var ban in _autoBannedIps)
+            {
+                if (_notifiedAutoBans.Add(ban.IpAddress) && _trayIcon is not null)
+                {
+                    _trayIcon.ShowBalloonTip(
+                        3500,
+                        "OpenSMB Brute-Force Shield",
+                        $"Auto-banned {ban.IpAddress} for {ban.RemainingLabel} after {ban.FailedAttempts} failed logins.",
+                        WinForms.ToolTipIcon.Warning);
+                }
+            }
+        }
+        else
+        {
+            AutoBanAlertBanner.Visibility = Visibility.Collapsed;
+            AutoBanListSection.Visibility = Visibility.Collapsed;
+            _notifiedAutoBans.Clear();
         }
     }
 
@@ -1004,6 +1063,7 @@ public partial class MainWindow : Window
             SessionDetailStatusDot.Fill = (SolidColorBrush)new BrushConverter().ConvertFromString("#10B981")!;
             SessionDetailStatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#6EE7B7")!;
             SessionDetailStatusText.Text = "CONNECTED";
+            SessionDetailDisconnectBtn.IsEnabled = true;
         }
         else
         {
@@ -1011,6 +1071,7 @@ public partial class MainWindow : Window
             SessionDetailStatusDot.Fill = (SolidColorBrush)new BrushConverter().ConvertFromString("#EF4444")!;
             SessionDetailStatusText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#FCA5A5")!;
             SessionDetailStatusText.Text = "DISCONNECTED";
+            SessionDetailDisconnectBtn.IsEnabled = false;
         }
 
         var grouped = BuildGroupedSessionFileRows(session.OpenFiles);
@@ -1112,52 +1173,109 @@ public partial class MainWindow : Window
         CopySessionDetailsBtn.Content = "Copy Session Info";
     }
 
+    private async void SessionDetailDisconnectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_inspectedSessionSnapshot is null) return;
+        await DisconnectSessionsAsync(new[] { _inspectedSessionSnapshot });
+    }
+
+    private async void SessionDetailBlockBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_inspectedSessionSnapshot is null) return;
+        await BlockAndDisconnectSessionsAsync(new[] { _inspectedSessionSnapshot });
+    }
+
     private async void DisconnectClientBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (SessionsGrid.SelectedItem is not ActiveSessionDto session)
+        var selected = SessionsGrid.SelectedItems.OfType<ActiveSessionDto>().ToList();
+        if (selected.Count == 0)
         {
-            await ShowInfoAsync("Disconnect Device", "Select a connected device first.");
+            await ShowInfoAsync("Disconnect", "Select one or more connected devices first.");
             return;
         }
 
-        if (!await ShowConfirmAsync("Confirm Disconnect", $"Disconnect {session.ClientEndPoint} ({session.Username})?", "Disconnect"))
-        {
-            return;
-        }
-
-        var resp = await _pipe.DisconnectClientAsync(session.ClientEndPoint);
-        if (!resp.Success)
-        {
-            await ShowInfoAsync("Disconnect Failed", resp.Message);
-        }
-        await RefreshStatusAsync();
+        await DisconnectSessionsAsync(selected);
     }
 
     private async void DisconnectBlockClientBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (SessionsGrid.SelectedItem is not ActiveSessionDto session)
+        var selected = SessionsGrid.SelectedItems.OfType<ActiveSessionDto>().ToList();
+        if (selected.Count == 0)
         {
-            await ShowInfoAsync("Disconnect & Block IP", "Select a connected device first.");
+            await ShowInfoAsync("Block IP", "Select one or more connected devices first.");
             return;
         }
 
-        if (!IPEndPoint.TryParse(session.ClientEndPoint.Trim(), out var ep))
+        await BlockAndDisconnectSessionsAsync(selected);
+    }
+
+    private async Task DisconnectSessionsAsync(IReadOnlyList<ActiveSessionDto> sessions)
+    {
+        string prompt = sessions.Count == 1
+            ? $"Disconnect {sessions[0].ClientEndPoint} ({sessions[0].Username})?"
+            : $"Disconnect {sessions.Count} selected devices?";
+
+        if (!await ShowConfirmAsync("Confirm Disconnect", prompt, "Disconnect"))
         {
-            await ShowInfoAsync("Error", $"Could not parse IP address from '{session.ClientEndPoint}'.");
             return;
         }
 
-        var clientIp = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4().ToString() : ep.Address.ToString();
-        if (IPAddress.IsLoopback(ep.Address))
+        var errors = new List<string>();
+        foreach (var session in sessions)
         {
-            await ShowInfoAsync("Loopback Protected", "Loopback addresses (127.0.0.1 / ::1) cannot be blocked.");
+            var resp = await _pipe.DisconnectClientAsync(session.ClientEndPoint);
+            if (!resp.Success)
+            {
+                errors.Add($"{session.ClientEndPoint}: {resp.Message}");
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            await ShowInfoAsync("Disconnect Result", string.Join(Environment.NewLine, errors));
+        }
+
+        await RefreshStatusAsync();
+    }
+
+    private async Task BlockAndDisconnectSessionsAsync(IReadOnlyList<ActiveSessionDto> sessions)
+    {
+        var targets = new List<(ActiveSessionDto Session, string ClientIp)>();
+        bool skippedLoopback = false;
+
+        foreach (var session in sessions)
+        {
+            if (!IPEndPoint.TryParse(session.ClientEndPoint.Trim(), out var ep))
+            {
+                continue;
+            }
+
+            if (IPAddress.IsLoopback(ep.Address))
+            {
+                skippedLoopback = true;
+                continue;
+            }
+
+            var clientIp = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4().ToString() : ep.Address.ToString();
+            targets.Add((session, clientIp));
+        }
+
+        if (targets.Count == 0)
+        {
+            await ShowInfoAsync(
+                skippedLoopback ? "Loopback Protected" : "Error",
+                skippedLoopback
+                    ? "Loopback addresses (127.0.0.1 / ::1) cannot be blocked."
+                    : "Could not parse a valid IP address from the selected session(s).");
             return;
         }
 
-        if (!await ShowConfirmAsync(
-            "Disconnect & Block IP",
-            $"Disconnect {session.ClientEndPoint} ({session.Username}) and block IP '{clientIp}' from reconnecting?",
-            "Disconnect & Block"))
+        var uniqueIps = targets.Select(t => t.ClientIp).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        string confirmMsg = uniqueIps.Count == 1
+            ? $"Disconnect {targets[0].Session.ClientEndPoint} ({targets[0].Session.Username}) and block IP '{uniqueIps[0]}' from reconnecting?"
+            : $"Disconnect {targets.Count} selected session(s) and block {uniqueIps.Count} IP address(es)?\n\n{string.Join(", ", uniqueIps)}";
+
+        if (!await ShowConfirmAsync("Block IP", confirmMsg, "Block"))
         {
             return;
         }
@@ -1166,14 +1284,20 @@ public partial class MainWindow : Window
         _config.Server.AllowedIpRules ??= new List<string>();
         _config.Server.BlockedIpRules ??= new List<string>();
 
-        _config.Server.AllowedIpRules.RemoveAll(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase));
-        if (!_config.Server.BlockedIpRules.Any(r => string.Equals(r.Trim(), clientIp, StringComparison.OrdinalIgnoreCase)))
+        foreach (var ip in uniqueIps)
         {
-            _config.Server.BlockedIpRules.Add(clientIp);
+            _config.Server.AllowedIpRules.RemoveAll(r => string.Equals(r.Trim(), ip, StringComparison.OrdinalIgnoreCase));
+            if (!_config.Server.BlockedIpRules.Any(r => string.Equals(r.Trim(), ip, StringComparison.OrdinalIgnoreCase)))
+            {
+                _config.Server.BlockedIpRules.Add(ip);
+            }
         }
 
         await AutoSaveAndApplyAsync();
-        await _pipe.DisconnectClientAsync(session.ClientEndPoint);
+        foreach (var target in targets)
+        {
+            await _pipe.DisconnectClientAsync(target.Session.ClientEndPoint);
+        }
         await RefreshStatusAsync();
     }
 
@@ -1440,7 +1564,11 @@ public partial class MainWindow : Window
 
         if (current is System.Windows.Controls.DataGridRow row)
         {
-            row.IsSelected = true;
+            if (!row.IsSelected && sender is System.Windows.Controls.DataGrid ownerGrid)
+            {
+                ownerGrid.SelectedItems.Clear();
+                row.IsSelected = true;
+            }
             row.Focus();
         }
         else if (sender is System.Windows.Controls.DataGrid grid)
@@ -1707,6 +1835,10 @@ public partial class MainWindow : Window
         int idleMinutes = ParseComboInt(SettingIdleTimeoutCombo, 0);
         double maxReadMb = ParseComboInt(SettingMaxReadCombo, 0);
         double maxWriteMb = ParseComboInt(SettingMaxWriteCombo, 0);
+        int minFreeDiskGb = ParseComboInt(SettingMinFreeDiskCombo, 0);
+        bool enableAutoBan = EnableAutoBanCheck.IsChecked == true;
+        int autoBanMaxAttempts = ParseComboInt(AutoBanMaxAttemptsCombo, 5);
+        int autoBanDurationMinutes = ParseComboInt(AutoBanDurationCombo, 15);
         bool enableIpFilter = EnableIpFilterCheck.IsChecked == true;
 
         var parsedAllowed = ParseIpRules(AllowedIpRulesBox.Text);
@@ -1749,6 +1881,10 @@ public partial class MainWindow : Window
         _config.Server.IdleTimeoutMinutes = idleMinutes;
         _config.Server.MaxReadMbPerSec = maxReadMb;
         _config.Server.MaxWriteMbPerSec = maxWriteMb;
+        _config.Server.MinFreeDiskGb = minFreeDiskGb;
+        _config.Server.EnableAutoBan = enableAutoBan;
+        _config.Server.AutoBanMaxAttempts = autoBanMaxAttempts;
+        _config.Server.AutoBanDurationMinutes = autoBanDurationMinutes;
         _config.Server.EnableIpFilter = enableIpFilter;
         _config.Server.AllowedIpRules = parsedAllowed;
         _config.Server.BlockedIpRules = parsedBlocked;
@@ -1761,6 +1897,29 @@ public partial class MainWindow : Window
         {
             await ShowInfoAsync("Server Settings", "Server settings saved.");
         }
+    }
+
+    private async void UnbanIpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string ip && !string.IsNullOrWhiteSpace(ip))
+        {
+            var resp = await _pipe.UnbanIpAsync(ip);
+            if (!resp.Success)
+            {
+                await ShowInfoAsync("Unban Failed", resp.Message);
+            }
+            await RefreshStatusAsync();
+        }
+    }
+
+    private async void UnbanAllIpsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var resp = await _pipe.UnbanAllIpsAsync();
+        if (!resp.Success)
+        {
+            await ShowInfoAsync("Unban Failed", resp.Message);
+        }
+        await RefreshStatusAsync();
     }
 
     private static List<string> ParseIpRules(string raw) =>

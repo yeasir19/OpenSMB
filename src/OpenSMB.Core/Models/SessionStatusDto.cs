@@ -17,6 +17,16 @@ public sealed class ServerStatusDto
     public long TotalBytesWritten { get; set; }
     public double ReadBytesPerSec { get; set; }
     public double WriteBytesPerSec { get; set; }
+    public List<AutoBannedIpDto> AutoBannedIps { get; set; } = new();
+}
+
+public sealed class AutoBannedIpDto
+{
+    public string IpAddress { get; set; } = string.Empty;
+    public int FailedAttempts { get; set; }
+    public DateTimeOffset BannedAtUtc { get; set; }
+    public DateTimeOffset ExpiresAtUtc { get; set; }
+    public string RemainingLabel { get; set; } = string.Empty;
 }
 
 public sealed class Port445StateDto

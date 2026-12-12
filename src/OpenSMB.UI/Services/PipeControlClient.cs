@@ -74,6 +74,12 @@ public sealed class PipeControlClient
     public Task<PipeResponse> DisconnectClientAsync(string clientEndPoint) =>
         SendCommandAsync(PipeCommands.DisconnectClient, clientEndPoint);
 
+    public Task<PipeResponse> UnbanIpAsync(string ipAddress) =>
+        SendCommandAsync(PipeCommands.UnbanIp, ipAddress);
+
+    public Task<PipeResponse> UnbanAllIpsAsync() =>
+        SendCommandAsync(PipeCommands.UnbanAllIps);
+
     public async Task<(bool Ok, string BackupJson, string Message)> ExportBackupAsync(string passphrase)
     {
         var resp = await SendCommandAsync(PipeCommands.ExportBackup, new BackupIpcPayload { Passphrase = passphrase }, timeoutMs: 8000);

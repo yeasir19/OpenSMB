@@ -28,6 +28,10 @@ public sealed class ServerSettings
 
     public double MaxReadMbPerSec { get; set; } = 0;
     public double MaxWriteMbPerSec { get; set; } = 0;
+    public int MinFreeDiskGb { get; set; } = 0;
+    public bool EnableAutoBan { get; set; } = true;
+    public int AutoBanMaxAttempts { get; set; } = 5;
+    public int AutoBanDurationMinutes { get; set; } = 15;
 }
 
 public sealed class UserConfig
@@ -83,6 +87,32 @@ public sealed class ShareConfig
             }
 
             return $"Custom (R:{ReadOnlyUsers.Count} / RW:{ReadWriteUsers.Count})";
+        }
+    }
+
+    [JsonIgnore]
+    public string DriveFreeDisplay
+    {
+        get
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(LocalPath)) return "-";
+                var root = Path.GetPathRoot(Path.GetFullPath(LocalPath.Trim()));
+                if (string.IsNullOrWhiteSpace(root)) return "-";
+                var drive = new DriveInfo(root);
+                if (!drive.IsReady) return "Not ready";
+                double freeGb = drive.AvailableFreeSpace / (1024d * 1024 * 1024);
+                return freeGb >= 100
+                    ? $"{freeGb:0} GB free"
+                    : freeGb >= 1
+                        ? $"{freeGb:0.0} GB free"
+                        : $"{drive.AvailableFreeSpace / (1024d * 1024):0} MB free";
+            }
+            catch
+            {
+                return "-";
+            }
         }
     }
 }

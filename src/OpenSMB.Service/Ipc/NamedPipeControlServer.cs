@@ -169,6 +169,17 @@ public sealed class NamedPipeControlServer
                 var disc = _engine.DisconnectClient(endpoint);
                 return disc.Success ? PipeResponse.Ok(_engine.GetStatus(), disc.Message) : PipeResponse.Fail(disc.Message);
 
+            case PipeCommands.UnbanIp:
+                if (string.IsNullOrWhiteSpace(request.PayloadJson))
+                    return PipeResponse.Fail("Missing IP address.");
+                var unbanIp = JsonSerializer.Deserialize<string>(request.PayloadJson) ?? request.PayloadJson;
+                var unbanRes = _engine.UnbanIp(unbanIp);
+                return unbanRes.Success ? PipeResponse.Ok(_engine.GetStatus(), unbanRes.Message) : PipeResponse.Fail(unbanRes.Message);
+
+            case PipeCommands.UnbanAllIps:
+                var unbanAllRes = _engine.UnbanAllIps();
+                return unbanAllRes.Success ? PipeResponse.Ok(_engine.GetStatus(), unbanAllRes.Message) : PipeResponse.Fail(unbanAllRes.Message);
+
             case PipeCommands.GetLogs:
                 return PipeResponse.Ok(_logBuffer.GetRecentLines());
 

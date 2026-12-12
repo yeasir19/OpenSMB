@@ -96,17 +96,90 @@ public sealed class TransferStats
 public sealed class ObservableFileStore : INTFileStore
 {
     private readonly string _shareName;
+    private readonly string _shareRootPath;
     private readonly INTFileStore _inner;
     private readonly TransferStats _stats;
+    private readonly Func<long>? _minFreeDiskBytesProvider;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<object, (string Path, string User)> _handles = new();
+    private long _lastDiskCheckTick;
+    private long _cachedFreeBytes = long.MaxValue;
+    private long _lastLowDiskLogTick;
 
     public ObservableFileStore(string shareName, INTFileStore inner, TransferStats stats, ILogger logger)
+        : this(shareName, string.Empty, inner, stats, null, logger)
+    {
+    }
+
+    public ObservableFileStore(
+        string shareName,
+        string shareRootPath,
+        INTFileStore inner,
+        TransferStats stats,
+        Func<long>? minFreeDiskBytesProvider,
+        ILogger logger)
     {
         _shareName = shareName;
+        _shareRootPath = shareRootPath;
         _inner = inner;
         _stats = stats;
+        _minFreeDiskBytesProvider = minFreeDiskBytesProvider;
         _logger = logger;
+    }
+
+    private bool IsDiskSpaceTooLow(long incomingWriteBytes, string operationPath)
+    {
+        long minBytes = _minFreeDiskBytesProvider?.Invoke() ?? 0;
+        if (minBytes <= 0 || string.IsNullOrWhiteSpace(_shareRootPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            long now = Environment.TickCount64;
+            long last = Interlocked.Read(ref _lastDiskCheckTick);
+            long freeBytes = Interlocked.Read(ref _cachedFreeBytes);
+
+            if (now - last > 500 || freeBytes - incomingWriteBytes < minBytes + (32L * 1024 * 1024))
+            {
+                var root = Path.GetPathRoot(_shareRootPath);
+                if (!string.IsNullOrWhiteSpace(root))
+                {
+                    var drive = new DriveInfo(root);
+                    if (drive.IsReady)
+                    {
+                        freeBytes = drive.AvailableFreeSpace;
+                        Interlocked.Exchange(ref _cachedFreeBytes, freeBytes);
+                        Interlocked.Exchange(ref _lastDiskCheckTick, now);
+                    }
+                }
+            }
+
+            if (freeBytes - incomingWriteBytes < minBytes)
+            {
+                long prevLog = Interlocked.Read(ref _lastLowDiskLogTick);
+                if (now - prevLog >= 10000 && Interlocked.CompareExchange(ref _lastLowDiskLogTick, now, prevLog) == prevLog)
+                {
+                    double minGb = minBytes / (1024d * 1024 * 1024);
+                    double freeGb = freeBytes / (1024d * 1024 * 1024);
+                    _logger.LogWarning(
+                        "[DISK] Blocked write to \\{Share}\\{Path} — drive free space ({FreeGb:0.0} GB) is below {MinGb:0} GB protection limit.",
+                        _shareName,
+                        (operationPath ?? string.Empty).TrimStart('\\', '/'),
+                        freeGb,
+                        minGb);
+                }
+
+                return true;
+            }
+        }
+        catch
+        {
+            // Never fail I/O because DriveInfo lookup threw unexpectedly
+        }
+
+        return false;
     }
 
     public NTStatus CreateFile(
@@ -120,6 +193,21 @@ public sealed class ObservableFileStore : INTFileStore
         CreateOptions createOptions,
         SecurityContext securityContext)
     {
+        bool requestsWrite =
+            createDisposition is CreateDisposition.FILE_CREATE
+                or CreateDisposition.FILE_OVERWRITE
+                or CreateDisposition.FILE_OVERWRITE_IF
+                or CreateDisposition.FILE_SUPERSEDE ||
+            desiredAccess.HasFlag(AccessMask.GENERIC_WRITE) ||
+            ((uint)desiredAccess & 0x00000006u) != 0; // FILE_WRITE_DATA | FILE_APPEND_DATA
+
+        if (requestsWrite && IsDiskSpaceTooLow(0, path))
+        {
+            handle = null!;
+            fileStatus = FileStatus.FILE_DOES_NOT_EXIST;
+            return NTStatus.STATUS_DISK_FULL;
+        }
+
         var status = _inner.CreateFile(
             out handle,
             out fileStatus,
@@ -169,6 +257,12 @@ public sealed class ObservableFileStore : INTFileStore
 
     public NTStatus WriteFile(out int numberOfBytesWritten, object handle, long offset, byte[] data)
     {
+        if (data is { Length: > 0 } && IsDiskSpaceTooLow(data.Length, _handles.TryGetValue(handle, out var hInfo) ? hInfo.Path : string.Empty))
+        {
+            numberOfBytesWritten = 0;
+            return NTStatus.STATUS_DISK_FULL;
+        }
+
         var status = _inner.WriteFile(out numberOfBytesWritten, handle, offset, data);
         if (status == NTStatus.STATUS_SUCCESS && numberOfBytesWritten > 0)
         {

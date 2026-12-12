@@ -32,7 +32,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
                             <Border Background="#1E3A8A" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v1.5.1" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                                <TextBlock Text="v1.5.2" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Local Network File Sharing" FontSize="11" Foreground="{StaticResource TextMuted}"/>
@@ -150,6 +150,23 @@
                             <TextBlock Text="RESTART NEEDED:" FontWeight="Bold" Foreground="#FCD34D" DockPanel.Dock="Left" Margin="0,0,8,0" VerticalAlignment="Center"/>
                             <TextBlock Text="Windows is still holding sharing Port 445. Please restart your PC once so OpenSMB can take over." Foreground="#FEF3C7" TextWrapping="Wrap" VerticalAlignment="Center"/>
                         </DockPanel>
+                    </Border>
+
+                    <!-- Brute-Force Auto-Ban Alert Banner -->
+                    <Border x:Name="AutoBanAlertBanner" Visibility="Collapsed" Background="#450A0A" CornerRadius="10" Padding="14,10" Margin="0,0,0,14"
+                            BorderBrush="#EF4444" BorderThickness="1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="SECURITY SHIELD:" FontWeight="Bold" Foreground="#FCA5A5" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="AutoBanBannerText" Text="1 IP temporarily auto-banned after repeated failed logins." Foreground="#FEE2E2" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Manage Bans →" Click="NavSettingsBtn_Click" Style="{StaticResource SecondaryBtn}"
+                                    MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="12,0,0,0"/>
+                        </Grid>
                     </Border>
 
                     <!-- Clickable KPI Strip -->
@@ -356,18 +373,18 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
                         <TextBlock Text="Connected Devices (Sessions)" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Live auto-updating view — double-click a device for full details, right-click for actions, or click headers to sort" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="Live auto-updating view — double-click for details, select one or multiple rows, or right-click for actions" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
-                        <Button x:Name="DisconnectClientBtn" Content="Disconnect Selected" Click="DisconnectClientBtn_Click"
+                        <Button x:Name="DisconnectClientBtn" Content="Disconnect" Click="DisconnectClientBtn_Click"
                                 Style="{StaticResource SecondaryBtn}" Margin="0,2,8,2"/>
-                        <Button x:Name="DisconnectBlockBtn" Content="Disconnect &amp; Block IP" Click="DisconnectBlockClientBtn_Click"
+                        <Button x:Name="DisconnectBlockBtn" Content="Block" Click="DisconnectBlockClientBtn_Click"
                                 Style="{StaticResource PrimaryBtn}" Background="#991B1B" Margin="0,2,0,2"/>
                     </WrapPanel>
                 </Grid>
 
                 <Border Grid.Row="1" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
-                    <DataGrid x:Name="SessionsGrid" IsReadOnly="True" SelectionMode="Single"
+                    <DataGrid x:Name="SessionsGrid" IsReadOnly="True" SelectionMode="Extended"
                               MouseDoubleClick="SessionsGrid_MouseDoubleClick"
                               PreviewMouseRightButtonDown="DataGrid_PreviewMouseRightButtonDown"
                               ContextMenuOpening="DataGrid_ContextMenuOpening">
@@ -375,8 +392,8 @@
                             <ContextMenu>
                                 <MenuItem Header="View Session Details..." Click="ViewSessionDetailsBtn_Click"/>
                                 <Separator/>
-                                <MenuItem Header="Disconnect Selected" Click="DisconnectClientBtn_Click"/>
-                                <MenuItem Header="Disconnect &amp; Block IP" Click="DisconnectBlockClientBtn_Click" Tag="Danger"/>
+                                <MenuItem Header="Disconnect" Click="DisconnectClientBtn_Click"/>
+                                <MenuItem Header="Block" Click="DisconnectBlockClientBtn_Click" Tag="Danger"/>
                             </ContextMenu>
                         </DataGrid.ContextMenu>
                         <DataGrid.Columns>
@@ -451,10 +468,11 @@
                             </ContextMenu>
                         </DataGrid.ContextMenu>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Share Name" Binding="{Binding Name}" SortMemberPath="Name" Width="160"/>
+                            <DataGridTextColumn Header="Share Name" Binding="{Binding Name}" SortMemberPath="Name" Width="150"/>
                             <DataGridTextColumn Header="Folder Path" Binding="{Binding LocalPath}" SortMemberPath="LocalPath" Width="*"/>
-                            <DataGridTextColumn Header="Who Can Access" Binding="{Binding SummaryAccess}" SortMemberPath="SummaryAccess" Width="220"/>
-                            <DataGridTemplateColumn Header="Active" SortMemberPath="IsEnabled" Width="80">
+                            <DataGridTextColumn Header="Who Can Access" Binding="{Binding SummaryAccess}" SortMemberPath="SummaryAccess" Width="205"/>
+                            <DataGridTextColumn Header="Drive Free" Binding="{Binding DriveFreeDisplay}" SortMemberPath="DriveFreeDisplay" Width="115"/>
+                            <DataGridTemplateColumn Header="Active" SortMemberPath="IsEnabled" Width="76">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <CheckBox IsChecked="{Binding IsEnabled, Mode=OneWay}"
@@ -665,6 +683,12 @@
                                         <ComboBoxItem Content="25 MB/s" Tag="25"/>
                                         <ComboBoxItem Content="50 MB/s" Tag="50"/>
                                         <ComboBoxItem Content="100 MB/s" Tag="100"/>
+                                        <ComboBoxItem Content="150 MB/s" Tag="150"/>
+                                        <ComboBoxItem Content="200 MB/s" Tag="200"/>
+                                        <ComboBoxItem Content="250 MB/s (~2 Gbps)" Tag="250"/>
+                                        <ComboBoxItem Content="300 MB/s (~2.5 Gbps)" Tag="300"/>
+                                        <ComboBoxItem Content="500 MB/s" Tag="500"/>
+                                        <ComboBoxItem Content="1000 MB/s (~10 Gbps)" Tag="1000"/>
                                     </ComboBox>
                                 </StackPanel>
 
@@ -682,6 +706,35 @@
                                         <ComboBoxItem Content="25 MB/s" Tag="25"/>
                                         <ComboBoxItem Content="50 MB/s" Tag="50"/>
                                         <ComboBoxItem Content="100 MB/s" Tag="100"/>
+                                        <ComboBoxItem Content="150 MB/s" Tag="150"/>
+                                        <ComboBoxItem Content="200 MB/s" Tag="200"/>
+                                        <ComboBoxItem Content="250 MB/s (~2 Gbps)" Tag="250"/>
+                                        <ComboBoxItem Content="300 MB/s (~2.5 Gbps)" Tag="300"/>
+                                        <ComboBoxItem Content="500 MB/s" Tag="500"/>
+                                        <ComboBoxItem Content="1000 MB/s (~10 Gbps)" Tag="1000"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="260"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <TextBlock Text="Low-Disk Write Protection" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
+                                                ToolTip="Blocks client uploads when host drive free space falls below this limit."
+                                                Tag="Prevents LAN clients from completely filling your host drive. When available free space drops below the limit, uploads/writes return Disk Full while reads and deletes still work."/>
+                                    </StackPanel>
+                                    <ComboBox x:Name="SettingMinFreeDiskCombo" SelectedValuePath="Tag">
+                                        <ComboBoxItem Content="Off (Allow until disk full)" Tag="0"/>
+                                        <ComboBoxItem Content="Stop writes below 2 GB free" Tag="2"/>
+                                        <ComboBoxItem Content="Stop writes below 5 GB free" Tag="5"/>
+                                        <ComboBoxItem Content="Stop writes below 10 GB free" Tag="10"/>
+                                        <ComboBoxItem Content="Stop writes below 25 GB free" Tag="25"/>
+                                        <ComboBoxItem Content="Stop writes below 50 GB free" Tag="50"/>
                                     </ComboBox>
                                 </StackPanel>
                             </Grid>
@@ -752,6 +805,77 @@
                                              ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.50)"/>
                                 </StackPanel>
                             </Grid>
+
+                            <Separator Background="{StaticResource BorderDark}" Margin="0,4,0,12"/>
+
+                            <!-- Brute-Force Auto-Ban Shield -->
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <CheckBox x:Name="EnableAutoBanCheck" Content="Brute-Force Shield: Auto-ban IPs after repeated failed logins" Foreground="White" VerticalAlignment="Center"/>
+                                <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
+                                        ToolTip="Temporarily blocks an IP after repeated wrong password attempts."
+                                        Tag="Protects your PC against password guessing by disconnecting and temporarily banning any remote IP after consecutive failed SMB logins within 5 minutes."/>
+                            </StackPanel>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="210"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="210"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Failed Attempts Limit" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,5"/>
+                                    <ComboBox x:Name="AutoBanMaxAttemptsCombo" SelectedValuePath="Tag">
+                                        <ComboBoxItem Content="3 failed logins" Tag="3"/>
+                                        <ComboBoxItem Content="5 failed logins (Recommended)" Tag="5"/>
+                                        <ComboBoxItem Content="10 failed logins" Tag="10"/>
+                                        <ComboBoxItem Content="20 failed logins" Tag="20"/>
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Ban Duration" Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,0,0,5"/>
+                                    <ComboBox x:Name="AutoBanDurationCombo" SelectedValuePath="Tag">
+                                        <ComboBoxItem Content="5 minutes" Tag="5"/>
+                                        <ComboBoxItem Content="15 minutes" Tag="15"/>
+                                        <ComboBoxItem Content="30 minutes" Tag="30"/>
+                                        <ComboBoxItem Content="60 minutes" Tag="60"/>
+                                        <ComboBoxItem Content="24 hours" Tag="1440"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Active Auto-Banned IPs (visible only when active bans exist) -->
+                            <Border x:Name="AutoBanListSection" Visibility="Collapsed" Background="#0B1120" CornerRadius="8" Padding="12" Margin="0,0,0,12" BorderBrush="#7F1D1D" BorderThickness="1">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="CURRENTLY AUTO-BANNED IPs" FontSize="11" FontWeight="SemiBold" Foreground="#FCA5A5" VerticalAlignment="Center"/>
+                                        <Button Content="Unban All" Click="UnbanAllIpsBtn_Click" Style="{StaticResource SecondaryBtn}"
+                                                HorizontalAlignment="Right" MinHeight="28" Height="28" Padding="10,0" FontSize="11.5"/>
+                                    </Grid>
+                                    <ItemsControl x:Name="AutoBannedIpsList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="#1E293B" CornerRadius="6" Padding="10,6" Margin="0,0,0,4">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding IpAddress}" FontFamily="Consolas" FontSize="12.5" FontWeight="SemiBold" Foreground="White" Margin="0,0,12,0"/>
+                                                            <TextBlock Text="{Binding FailedAttempts, StringFormat={}{0} failed attempts}" FontSize="11.5" Foreground="#94A3B8"/>
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="1" Text="{Binding RemainingLabel, StringFormat={}{0} left}" FontSize="11.5" Foreground="#FCD34D" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                                        <Button Grid.Column="2" Content="Unban" Click="UnbanIpBtn_Click" Tag="{Binding IpAddress}"
+                                                                Style="{StaticResource SecondaryBtn}" MinHeight="26" Height="26" Padding="10,0" FontSize="11.5"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Button Content="Apply Server Settings" Click="ApplySettingsBtn_Click" Style="{StaticResource PrimaryBtn}"/>
@@ -874,7 +998,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                     <TextBlock Text="OpenSMB" FontSize="24" FontWeight="Bold" Foreground="White"/>
                                     <Border Background="#1D4ED8" CornerRadius="6" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.1" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
+                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.2" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="Fast, unlimited local network folder sharing for Windows 10 &amp; 11" FontSize="14" Foreground="#E2E8F0" TextWrapping="Wrap" Margin="0,0,0,10"/>
@@ -1171,7 +1295,7 @@
                             <TextBlock x:Name="SessionDetailSubtitleText" Text="Live connection summary and active open file handles"
                                        FontSize="12.5" Foreground="{StaticResource TextMuted}" Margin="0,3,0,0"/>
                         </StackPanel>
-                        <Border x:Name="SessionDetailStatusBadge" Grid.Column="1" Background="#064E3B" CornerRadius="999" Padding="10,4" VerticalAlignment="Center">
+                        <Border x:Name="SessionDetailStatusBadge" Grid.Column="1" Background="#064E3B" CornerRadius="7" Padding="11,5" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <Ellipse x:Name="SessionDetailStatusDot" Width="7" Height="7" Fill="#10B981" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="SessionDetailStatusText" Text="CONNECTED" FontSize="11" FontWeight="Bold" Foreground="#6EE7B7"/>
@@ -1280,8 +1404,14 @@
                     <Grid Grid.Row="4" Margin="0,16,0,0">
                         <Button x:Name="CopySessionDetailsBtn" Content="Copy Session Info" Click="CopySessionDetailsBtn_Click"
                                 Style="{StaticResource SecondaryBtn}" HorizontalAlignment="Left"/>
-                        <Button Content="Close" Click="CloseSessionDetailsBtn_Click"
-                                Style="{StaticResource PrimaryBtn}" HorizontalAlignment="Right"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="SessionDetailDisconnectBtn" Content="Disconnect" Click="SessionDetailDisconnectBtn_Click"
+                                    Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0"/>
+                            <Button x:Name="SessionDetailBlockBtn" Content="Block" Click="SessionDetailBlockBtn_Click"
+                                    Style="{StaticResource PrimaryBtn}" Background="#991B1B" Margin="0,0,8,0"/>
+                            <Button Content="Close" Click="CloseSessionDetailsBtn_Click"
+                                    Style="{StaticResource PrimaryBtn}"/>
+                        </StackPanel>
                     </Grid>
                 </Grid>
             </Border>

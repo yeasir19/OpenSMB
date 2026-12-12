@@ -2,6 +2,26 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.5.2] - 2026-12-12
+
+### Added
+- **Low-Disk Write Protection (`MinFreeDiskGb`) & Drive Free Display:**
+  - Added a **Drive Free** column to the **Shared Folders** grid showing remaining free space on each share's host drive.
+  - Added a configurable minimum free disk threshold (`0`, `2`, `5`, `10`, `25`, `50 GB`) under **Server Settings**. When free space falls below the threshold, SMB write/create/overwrite requests return `NTSTATUS.STATUS_DISK_FULL` while reads and deletes remain allowed, preventing a full host drive from hanging Windows.
+- **Brute-Force Shield (Auto-Ban After Failed Logins):**
+  - Wrapped the SMB NTLM authentication mechanism with `AuditingNtlmMechanism` + `BruteForceTracker` to track failed authentication attempts per client IP (`ConnectionRequested` blocks banned IPs immediately; loopback addresses remain exempt).
+  - Configurable **Auto-Ban** toggle, max failed attempts threshold, and ban duration in **Server Settings**.
+  - Live **Dashboard Alert Banner**, **System Tray** balloon notifications, and a **Currently Auto-Banned IPs** list in **Server Settings** with 1-click **Unban** and **Unban All** controls.
+- **2.5 Gbps / 10 Gbps High-Speed Bandwidth Presets:**
+  - Expanded **Max Read Speed** and **Max Write Speed** dropdown presets with `150 MB/s`, `200 MB/s`, `250 MB/s (~2 Gbps)`, `300 MB/s (~2.5 Gbps)`, `500 MB/s`, and `1000 MB/s (~10 Gbps)` to support high-speed NICs without artificial 100 MB/s ceilings.
+- **Sessions Multi-Select & Details Popup Actions:**
+  - Enabled multi-row selection (`Ctrl` / `Shift`) in **Connected Devices**, preserving selected rows during live 1-second refreshes and right-click menu actions.
+  - Added **Disconnect** and **Block** action buttons directly inside the **Session Details** popup.
+
+### Changed
+- **Sessions UI Polish:** Renamed **Disconnect Selected** -> **Disconnect** and **Disconnect & Block IP** -> **Block** across the toolbar and right-click context menu, and refined the **Session Details** status badge corner radius (`CornerRadius="7"`).
+- **Installer Metadata Cleanup:** Updated `installer/OpenSMB.iss` so Windows **Programs and Features** registers the display name cleanly as `OpenSMB` alongside version `1.5.2` for cleaner WinGet upgrades.
+
 ## [v1.5.1] - 2026-12-11
 
 ### Added
