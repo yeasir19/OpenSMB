@@ -48,7 +48,31 @@ public partial class MainWindow : Window
     public sealed class ShareUserPermissionRow
     {
         public string Username { get; set; } = string.Empty;
+        public bool IsGroup { get; set; }
+        public string TypeDisplay => IsGroup ? "Group" : "User";
         public string AccessLevel { get; set; } = "None";
+    }
+
+    public sealed class GroupMemberRow : INotifyPropertyChanged
+    {
+        private bool _isSelected;
+        public string Username { get; init; } = string.Empty;
+        public string AuthTypeDisplay { get; init; } = string.Empty;
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected != value)
+                {
+                    _isSelected = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+                }
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
     }
 
     public sealed class ImportWindowsUserRow : INotifyPropertyChanged
@@ -96,6 +120,25 @@ public partial class MainWindow : Window
         public SolidColorBrush AccessFg { get; init; } = new(System.Windows.Media.Color.FromRgb(110, 231, 183));
     }
 
+    public sealed class OpenFileRow
+    {
+        public string Key { get; init; } = string.Empty;
+        public string Username { get; init; } = string.Empty;
+        public string MachineName { get; init; } = string.Empty;
+        public string ClientEndPoint { get; init; } = string.Empty;
+        public string ShareName { get; init; } = string.Empty;
+        public string DisplayPath { get; init; } = string.Empty;
+        public string RelativePath { get; init; } = string.Empty;
+        public string Access { get; init; } = "Read";
+        public int HandleCount { get; init; }
+        public bool IsOpen { get; init; }
+        public string StateLabel => IsOpen ? "OPEN" : "RECENT";
+        public DateTimeOffset FirstOpenedUtc { get; init; }
+        public DateTimeOffset LastAccessedUtc { get; init; }
+        public string OpenSinceLabel => FirstOpenedUtc.ToLocalTime().ToString("HH:mm:ss");
+        public string LastActivityLabel => LastAccessedUtc.ToLocalTime().ToString("HH:mm:ss");
+    }
+
     private readonly PipeControlClient _pipe = new();
     private readonly GitHubUpdaterService _updater = new();
     private readonly DispatcherTimer _pollTimer;
@@ -124,13 +167,18 @@ public partial class MainWindow : Window
     private string? _editingShareOriginalName;
     private int _editingUserIndex = -1;
     private UserConfig? _editingUserOriginal;
+    private int _editingGroupIndex = -1;
+    private string? _editingGroupOriginalName;
     private TaskCompletionSource<bool>? _alertTcs;
     private TaskCompletionSource<string?>? _backupPassTcs;
     private bool _backupPassRequireConfirm;
 
     private readonly ObservableCollection<ActiveSessionDto> _sessions = new();
+    private readonly ObservableCollection<OpenFileRow> _openFiles = new();
     private readonly ObservableCollection<ShareConfig> _shares = new();
     private readonly ObservableCollection<UserConfig> _users = new();
+    private readonly ObservableCollection<GroupConfig> _groups = new();
+    private readonly ObservableCollection<GroupMemberRow> _groupMemberRows = new();
     private readonly ObservableCollection<ImportWindowsUserRow> _importWindowsRows = new();
     private readonly ObservableCollection<ShareUserPermissionRow> _sharePermissionRows = new();
     private bool _importFromSetup;
@@ -164,15 +212,20 @@ public partial class MainWindow : Window
         UpdateAboutEnvironmentSummary(null);
 
         SessionsGrid.ItemsSource = _sessions;
+        OpenFilesGrid.ItemsSource = _openFiles;
         SharesGrid.ItemsSource = _shares;
         UsersGrid.ItemsSource = _users;
+        GroupsGrid.ItemsSource = _groups;
+        ModalGroupMembersGrid.ItemsSource = _groupMemberRows;
         ImportWindowsGrid.ItemsSource = _importWindowsRows;
         ModalUserPermGrid.ItemsSource = _sharePermissionRows;
         SessionFilesList.ItemsSource = _sessionDetailFiles;
         AutoBannedIpsList.ItemsSource = _autoBannedIps;
 
+        CollectionViewSource.GetDefaultView(_openFiles).Filter = FilterOpenFileItem;
         CollectionViewSource.GetDefaultView(_shares).Filter = FilterShareItem;
         CollectionViewSource.GetDefaultView(_users).Filter = FilterUserItem;
+        CollectionViewSource.GetDefaultView(_groups).Filter = FilterGroupItem;
         CollectionViewSource.GetDefaultView(_importWindowsRows).Filter = FilterImportWinItem;
 
         PopulateNetworkOptions();
@@ -576,8 +629,10 @@ public partial class MainWindow : Window
 
         PageDashboard.Visibility = Visibility.Collapsed;
         PageSessions.Visibility = Visibility.Collapsed;
+        PageOpenFiles.Visibility = Visibility.Collapsed;
         PageShares.Visibility = Visibility.Collapsed;
         PageUsers.Visibility = Visibility.Collapsed;
+        PageGroups.Visibility = Visibility.Collapsed;
         PageSettings.Visibility = Visibility.Collapsed;
         PageLogs.Visibility = Visibility.Collapsed;
         PageAbout.Visibility = Visibility.Collapsed;
@@ -592,7 +647,7 @@ public partial class MainWindow : Window
         };
         activePage.BeginAnimation(OpacityProperty, fade);
 
-        foreach (var btn in new[] { NavDashboardBtn, NavSessionsBtn, NavSharesBtn, NavUsersBtn, NavSettingsBtn, NavLogsBtn, NavAboutBtn })
+        foreach (var btn in new[] { NavDashboardBtn, NavSessionsBtn, NavOpenFilesBtn, NavSharesBtn, NavUsersBtn, NavGroupsBtn, NavSettingsBtn, NavLogsBtn, NavAboutBtn })
         {
             btn.Tag = null;
         }
@@ -606,6 +661,11 @@ public partial class MainWindow : Window
         ShowPage(PageSessions, NavSessionsBtn);
         await RefreshStatusAsync();
     }
+    private async void NavOpenFilesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(PageOpenFiles, NavOpenFilesBtn);
+        await RefreshStatusAsync();
+    }
     private async void NavSharesBtn_Click(object sender, RoutedEventArgs e)
     {
         ShowPage(PageShares, NavSharesBtn);
@@ -616,6 +676,12 @@ public partial class MainWindow : Window
     {
         ShowPage(PageUsers, NavUsersBtn);
         if (!_configLoaded) await LoadConfigAsync();
+    }
+    private async void NavGroupsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ShowPage(PageGroups, NavGroupsBtn);
+        if (!_configLoaded) await LoadConfigAsync();
+        else CollectionViewSource.GetDefaultView(_groups)?.Refresh();
     }
     private async void NavSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -664,8 +730,12 @@ public partial class MainWindow : Window
             _users.Clear();
             foreach (var u in _config.Users) _users.Add(u);
 
+            _groups.Clear();
+            foreach (var g in _config.Groups ?? new List<GroupConfig>()) _groups.Add(g);
+
             CollectionViewSource.GetDefaultView(_shares)?.Refresh();
             CollectionViewSource.GetDefaultView(_users)?.Refresh();
+            CollectionViewSource.GetDefaultView(_groups)?.Refresh();
 
             PopulateSettingsControls(_config.Server);
             PopulateDashboardShares();
@@ -733,6 +803,9 @@ public partial class MainWindow : Window
             AutoBanAlertBanner.Visibility = Visibility.Collapsed;
             AutoBanListSection.Visibility = Visibility.Collapsed;
             _autoBannedIps.Clear();
+            _openFiles.Clear();
+            NavOpenFilesLabel.Text = "Open Files";
+            OpenFilesEmptyText.Visibility = Visibility.Visible;
             SetupOverlay.Visibility = Visibility.Collapsed;
             ToolsPortDetailText.Text = msg;
             UseOpenSmbPortBtn.IsEnabled = false;
@@ -812,6 +885,7 @@ public partial class MainWindow : Window
             : "Built-in Windows file sharing is already active.";
 
         SyncSessionsFlickerFree(status.ActiveSessions);
+        SyncOpenFilesFlickerFree(status.ActiveSessions);
         SyncAutoBanUi(status.AutoBannedIps ?? new List<AutoBannedIpDto>());
         RefreshOpenSessionDetailsOverlay();
         UpdateAboutEnvironmentSummary(status);
@@ -837,6 +911,7 @@ public partial class MainWindow : Window
             $"Service Status: {serviceState}\n" +
             $"Shared Folders: {_shares.Count(s => s.IsEnabled)} active / {_shares.Count} total\n" +
             $"User Accounts: {_users.Count(u => u.IsEnabled)} active / {_users.Count} total\n" +
+            $"Groups: {_groups.Count} team(s)\n" +
             $"Global .NET 8 Runtime: {(hasGlobalRuntime ? "Detected (x64)" : "Bundled Mode")}\n" +
             $"Data Folder: {dataPath}";
     }
@@ -888,6 +963,148 @@ public partial class MainWindow : Window
         }
     }
 
+    // --- Open Files live monitoring ---
+    // Built from the same per-second status poll as Sessions: the service already
+    // tracks open handles per session (RecentFiles with IsOpen), so no extra IPC
+    // is needed. Rows are flattened across all connected users.
+    private void SyncOpenFilesFlickerFree(List<ActiveSessionDto> sessions)
+    {
+        bool includeClosed = OpenFilesIncludeClosedCheck.IsChecked == true;
+        var latest = BuildOpenFileRows(sessions, includeClosed);
+
+        int openCount = latest.Count(r => r.IsOpen);
+        NavOpenFilesLabel.Text = openCount > 0 ? $"Open Files ({openCount})" : "Open Files";
+        OpenFilesEmptyText.Visibility = latest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_openFiles.Count == latest.Count)
+        {
+            bool identical = true;
+            for (int i = 0; i < latest.Count; i++)
+            {
+                var a = _openFiles[i];
+                var b = latest[i];
+                if (a.Key != b.Key ||
+                    a.Access != b.Access ||
+                    a.HandleCount != b.HandleCount ||
+                    a.IsOpen != b.IsOpen ||
+                    a.FirstOpenedUtc != b.FirstOpenedUtc ||
+                    a.LastAccessedUtc != b.LastAccessedUtc)
+                {
+                    identical = false;
+                    break;
+                }
+            }
+
+            if (identical) return;
+        }
+
+        var selectedKeys = OpenFilesGrid.SelectedItems
+            .OfType<OpenFileRow>()
+            .Select(r => r.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        _openFiles.Clear();
+        foreach (var row in latest)
+        {
+            _openFiles.Add(row);
+        }
+
+        if (selectedKeys.Count > 0)
+        {
+            foreach (var match in _openFiles.Where(r => selectedKeys.Contains(r.Key)))
+            {
+                OpenFilesGrid.SelectedItems.Add(match);
+            }
+        }
+    }
+
+    private static List<OpenFileRow> BuildOpenFileRows(List<ActiveSessionDto> sessions, bool includeClosed)
+    {
+        var rows = new List<OpenFileRow>();
+        foreach (var session in sessions)
+        {
+            foreach (var entry in session.RecentFiles)
+            {
+                if (!entry.IsOpen && !includeClosed)
+                {
+                    continue;
+                }
+
+                var (shareName, relativePath) = SplitSharePath(entry.Path);
+                rows.Add(new OpenFileRow
+                {
+                    Key = $"{session.ClientEndPoint}|{entry.Path.ToUpperInvariant()}|{entry.Access.ToUpperInvariant()}",
+                    Username = session.Username,
+                    MachineName = session.MachineName,
+                    ClientEndPoint = session.ClientEndPoint,
+                    ShareName = shareName,
+                    DisplayPath = entry.Path,
+                    RelativePath = relativePath,
+                    Access = entry.Access,
+                    HandleCount = entry.HandleCount,
+                    IsOpen = entry.IsOpen,
+                    FirstOpenedUtc = entry.FirstOpenedUtc,
+                    LastAccessedUtc = entry.LastAccessedUtc
+                });
+            }
+        }
+
+        return rows
+            .OrderByDescending(r => r.IsOpen)
+            .ThenBy(r => r.Username, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.DisplayPath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static (string ShareName, string RelativePath) SplitSharePath(string displayPath)
+    {
+        // Display paths look like "\ShareName\folder\file.txt" (or "\ShareName" at the root).
+        var trimmed = (displayPath ?? string.Empty).TrimStart('\\', '/');
+        int separator = trimmed.IndexOf('\\');
+        if (separator < 0)
+        {
+            return (trimmed, "\\");
+        }
+
+        return (trimmed[..separator], "\\" + trimmed[(separator + 1)..]);
+    }
+
+    private void OpenFilesIncludeClosedCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastStatus is not null)
+        {
+            SyncOpenFilesFlickerFree(_lastStatus.ActiveSessions);
+        }
+    }
+
+    private void CopyOpenFilePathBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (OpenFilesGrid.SelectedItem is OpenFileRow row)
+        {
+            Wpf.Clipboard.SetText($@"\\{_selectedHostAddress}{row.DisplayPath}");
+        }
+    }
+
+    private async void DisconnectOpenFileDeviceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var endpoints = OpenFilesGrid.SelectedItems
+            .OfType<OpenFileRow>()
+            .Select(r => r.ClientEndPoint)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (endpoints.Count == 0)
+        {
+            return;
+        }
+
+        var targets = _sessions
+            .Where(s => endpoints.Contains(s.ClientEndPoint))
+            .ToList();
+        if (targets.Count > 0)
+        {
+            await DisconnectSessionsAsync(targets);
+        }
+    }
+
     private void SyncAutoBanUi(List<AutoBannedIpDto> activeBans)
     {
         _autoBannedIps.Clear();
@@ -934,6 +1151,7 @@ public partial class MainWindow : Window
         {
             _config.Shares = _shares.ToList();
             _config.Users = _users.ToList();
+            _config.Groups = _groups.ToList();
 
             var resp = await _pipe.SendCommandAsync(PipeCommands.SaveConfigAndReload, _config);
             if (!resp.Success)
@@ -1567,7 +1785,21 @@ public partial class MainWindow : Window
                     level = "Read";
             }
 
-            _sharePermissionRows.Add(new ShareUserPermissionRow { Username = user.Username, AccessLevel = level });
+            _sharePermissionRows.Add(new ShareUserPermissionRow { Username = user.Username, IsGroup = false, AccessLevel = level });
+        }
+
+        foreach (var group in _groups)
+        {
+            string level = "None";
+            if (existingShare is not null)
+            {
+                if ((existingShare.ReadWriteGroups ?? new List<string>()).Contains(group.Name, StringComparer.OrdinalIgnoreCase))
+                    level = "ReadWrite";
+                else if ((existingShare.ReadOnlyGroups ?? new List<string>()).Contains(group.Name, StringComparer.OrdinalIgnoreCase))
+                    level = "Read";
+            }
+
+            _sharePermissionRows.Add(new ShareUserPermissionRow { Username = group.Name, IsGroup = true, AccessLevel = level });
         }
 
         UpdateModalShareGridState();
@@ -1649,12 +1881,15 @@ public partial class MainWindow : Window
 
         bool allowAllRead = ModalModeAllReadRadio.IsChecked == true;
         bool allowAllWrite = ModalModeAllWriteRadio.IsChecked == true;
-        var roUsers = _sharePermissionRows.Where(r => r.AccessLevel == "Read").Select(r => r.Username).ToList();
-        var rwUsers = _sharePermissionRows.Where(r => r.AccessLevel == "ReadWrite").Select(r => r.Username).ToList();
+        var roUsers = _sharePermissionRows.Where(r => !r.IsGroup && r.AccessLevel == "Read").Select(r => r.Username).ToList();
+        var rwUsers = _sharePermissionRows.Where(r => !r.IsGroup && r.AccessLevel == "ReadWrite").Select(r => r.Username).ToList();
+        var roGroups = _sharePermissionRows.Where(r => r.IsGroup && r.AccessLevel == "Read").Select(r => r.Username).ToList();
+        var rwGroups = _sharePermissionRows.Where(r => r.IsGroup && r.AccessLevel == "ReadWrite").Select(r => r.Username).ToList();
 
-        if (!allowAllRead && !allowAllWrite && roUsers.Count == 0 && rwUsers.Count == 0)
+        if (!allowAllRead && !allowAllWrite &&
+            roUsers.Count == 0 && rwUsers.Count == 0 && roGroups.Count == 0 && rwGroups.Count == 0)
         {
-            if (!await ShowConfirmAsync("No User Access Granted", "No users have access in custom mode yet. Save anyway?", "Save"))
+            if (!await ShowConfirmAsync("No User Access Granted", "No users or groups have access in custom mode yet. Save anyway?", "Save"))
             {
                 return;
             }
@@ -1668,6 +1903,8 @@ public partial class MainWindow : Window
             AllowAllAuthenticatedWrite = allowAllWrite,
             ReadOnlyUsers = roUsers,
             ReadWriteUsers = rwUsers,
+            ReadOnlyGroups = roGroups,
+            ReadWriteGroups = rwGroups,
             IsEnabled = ModalShareEnabledCheck.IsChecked == true
         };
 
@@ -1829,6 +2066,12 @@ public partial class MainWindow : Window
 
     private async void EditUserModalBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (UsersGrid.SelectedItems.Count > 1)
+        {
+            await ShowInfoAsync("Edit User", "Select a single user to edit.");
+            return;
+        }
+
         if (UsersGrid.SelectedItem is not UserConfig selected)
         {
             await ShowInfoAsync("Edit User", "Select a user first.");
@@ -2087,8 +2330,38 @@ public partial class MainWindow : Window
         }
     }
 
+    private void UsersGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) =>
+        UpdateUserSelectionUi();
+
+    private void UpdateUserSelectionUi()
+    {
+        int selectedCount = UsersGrid.SelectedItems.Count;
+        RemoveSelectedUsersBtn.IsEnabled = selectedCount > 0;
+        RemoveSelectedUsersBtn.Content = selectedCount > 1
+            ? $"Remove Selected ({selectedCount})"
+            : "Remove Selected";
+
+        // x:Name inside a ContextMenu lives in a separate namescope and stays null,
+        // so resolve the (only) Danger item of the Users grid menu by its Tag.
+        var removeMenuItem = UsersGrid.ContextMenu?.Items
+            .OfType<System.Windows.Controls.MenuItem>()
+            .FirstOrDefault(m => string.Equals(m.Tag as string, "Danger", StringComparison.Ordinal));
+        if (removeMenuItem is not null)
+        {
+            removeMenuItem.Header = selectedCount > 1
+                ? $"Remove {selectedCount} Users"
+                : "Remove User";
+        }
+    }
+
     private async void ToggleUserBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (UsersGrid.SelectedItems.Count > 1)
+        {
+            await ShowInfoAsync("Enable / Disable", "Select a single user to enable or disable.");
+            return;
+        }
+
         if (UsersGrid.SelectedItem is UserConfig selected)
         {
             selected.IsEnabled = !selected.IsEnabled;
@@ -2098,34 +2371,239 @@ public partial class MainWindow : Window
 
     private async void RemoveUserBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (UsersGrid.SelectedItem is UserConfig selected)
+        var selected = UsersGrid.SelectedItems.OfType<UserConfig>().ToList();
+        if (selected.Count > 0)
         {
-            await RemoveUserAsync(selected);
+            await RemoveUsersAsync(selected);
         }
     }
 
-    private async Task RemoveUserAsync(UserConfig user)
+    private async void RemoveSelectedUsersBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_users.Count <= 1)
+        var selected = UsersGrid.SelectedItems.OfType<UserConfig>().ToList();
+        if (selected.Count > 0)
         {
-            if (!await ShowConfirmAsync("Remove Last User", "Removing the last user will stop file sharing and return to the Welcome setup screen.\n\nContinue?", "Remove"))
-            {
-                return;
-            }
+            await RemoveUsersAsync(selected);
         }
-        else if (!await ShowConfirmAsync("Remove User", $"Remove user '{user.Username}'?", "Remove"))
+    }
+
+    private Task RemoveUserAsync(UserConfig user) => RemoveUsersAsync(new[] { user });
+
+    private async Task RemoveUsersAsync(IReadOnlyList<UserConfig> usersToRemove)
+    {
+        if (usersToRemove.Count == 0)
         {
             return;
         }
 
-        // Clean stale user references from all shares before saving
-        foreach (var share in _shares)
+        bool removingAllUsers = usersToRemove.Count >= _users.Count;
+        if (removingAllUsers)
         {
-            share.ReadOnlyUsers.RemoveAll(u => string.Equals(u, user.Username, StringComparison.OrdinalIgnoreCase));
-            share.ReadWriteUsers.RemoveAll(u => string.Equals(u, user.Username, StringComparison.OrdinalIgnoreCase));
+            string title = usersToRemove.Count == 1 ? "Remove Last User" : "Remove All Users";
+            string message = usersToRemove.Count == 1
+                ? "Removing the last user will stop file sharing and return to the Welcome setup screen.\n\nContinue?"
+                : $"Removing all {usersToRemove.Count} user accounts will stop file sharing and return to the Welcome setup screen.\n\nContinue?";
+            if (!await ShowConfirmAsync(title, message, "Remove"))
+            {
+                return;
+            }
+        }
+        else if (usersToRemove.Count == 1)
+        {
+            if (!await ShowConfirmAsync("Remove User", $"Remove user '{usersToRemove[0].Username}'?", "Remove"))
+            {
+                return;
+            }
+        }
+        else
+        {
+            var listedNames = string.Join("\n", usersToRemove.Take(10).Select(u => $"• {u.Username}"));
+            if (usersToRemove.Count > 10)
+            {
+                listedNames += $"\n• …and {usersToRemove.Count - 10} more";
+            }
+
+            if (!await ShowConfirmAsync(
+                    "Remove Users",
+                    $"Remove {usersToRemove.Count} user accounts?\n\n{listedNames}\n\nTheir folder permissions will also be removed.",
+                    "Remove"))
+            {
+                return;
+            }
         }
 
-        _users.Remove(user);
+        // Clean stale user references from all shares before saving
+        var removedUsernames = usersToRemove
+            .Select(u => u.Username)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var share in _shares)
+        {
+            share.ReadOnlyUsers.RemoveAll(u => removedUsernames.Contains(u));
+            share.ReadWriteUsers.RemoveAll(u => removedUsernames.Contains(u));
+        }
+
+        // Deleted accounts also leave every group they belonged to
+        foreach (var group in _groups)
+        {
+            group.Members.RemoveAll(m => removedUsernames.Contains(m));
+        }
+
+        foreach (var user in usersToRemove)
+        {
+            _users.Remove(user);
+        }
+
+        // Single save for the whole batch: if it fails, AutoSaveAndApplyAsync
+        // shows the error and reloads the config, restoring the list as-is.
+        await AutoSaveAndApplyAsync();
+        UpdateUserSelectionUi();
+    }
+
+    // --- Groups (team-based access, like Windows local groups) ---
+    private void AddGroupModalBtn_Click(object sender, RoutedEventArgs e) => OpenGroupOverlay(-1, null);
+
+    private void GroupsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInsideInteractiveRowControl(e.OriginalSource as DependencyObject)) return;
+        EditGroupModalBtn_Click(sender, e);
+    }
+
+    private async void EditGroupModalBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (GroupsGrid.SelectedItem is not GroupConfig selected)
+        {
+            await ShowInfoAsync("Edit Group", "Select a group first.");
+            return;
+        }
+
+        OpenGroupOverlay(_groups.IndexOf(selected), selected);
+    }
+
+    private void OpenGroupOverlay(int index, GroupConfig? existingGroup)
+    {
+        _editingGroupIndex = index;
+        _editingGroupOriginalName = existingGroup?.Name;
+
+        ModalGroupTitleText.Text = existingGroup is null ? "Add Group" : $"Edit Group — {existingGroup.Name}";
+        ModalGroupNameBox.Text = existingGroup?.Name ?? string.Empty;
+        ModalGroupDescriptionBox.Text = existingGroup?.Description ?? string.Empty;
+        ModalGroupSaveBtn.Content = existingGroup is null ? "Create Group" : "Save Changes";
+
+        _groupMemberRows.Clear();
+        foreach (var user in _users)
+        {
+            _groupMemberRows.Add(new GroupMemberRow
+            {
+                Username = user.Username,
+                AuthTypeDisplay = user.AuthTypeDisplay,
+                IsSelected = existingGroup is not null &&
+                             existingGroup.Members.Contains(user.Username, StringComparer.OrdinalIgnoreCase)
+            });
+        }
+
+        GroupEditorOverlay.Visibility = Visibility.Visible;
+        ModalGroupNameBox.Focus();
+    }
+
+    private void ModalGroupCancelBtn_Click(object sender, RoutedEventArgs e) =>
+        GroupEditorOverlay.Visibility = Visibility.Collapsed;
+
+    private async void ModalGroupSaveBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var name = ModalGroupNameBox.Text.Trim();
+        var description = ModalGroupDescriptionBox.Text.Trim();
+
+        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(InvalidShareChars) >= 0)
+        {
+            await ShowInfoAsync("Invalid Group Name", "Enter a valid Group Name (cannot be empty or contain \\ / : * ? \" < > |).");
+            return;
+        }
+
+        bool nameTaken = _groups.Any(g =>
+            string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(g.Name, _editingGroupOriginalName, StringComparison.OrdinalIgnoreCase));
+        if (nameTaken)
+        {
+            await ShowInfoAsync("Duplicate Group", $"A group named '{name}' already exists.");
+            return;
+        }
+
+        var result = new GroupConfig
+        {
+            Name = name,
+            Description = description,
+            Members = _groupMemberRows.Where(r => r.IsSelected).Select(r => r.Username).ToList()
+        };
+
+        // Renaming a group keeps its folder permissions by rewriting share references
+        if (_editingGroupOriginalName is not null &&
+            !string.Equals(_editingGroupOriginalName, name, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var share in _shares)
+            {
+                RenameGroupReference(share.ReadOnlyGroups, _editingGroupOriginalName, name);
+                RenameGroupReference(share.ReadWriteGroups, _editingGroupOriginalName, name);
+            }
+        }
+
+        if (_editingGroupIndex >= 0 && _editingGroupIndex < _groups.Count)
+            _groups[_editingGroupIndex] = result;
+        else
+            _groups.Add(result);
+
+        GroupEditorOverlay.Visibility = Visibility.Collapsed;
+        await AutoSaveAndApplyAsync();
+    }
+
+    private static void RenameGroupReference(List<string> groupNames, string oldName, string newName)
+    {
+        for (int i = 0; i < groupNames.Count; i++)
+        {
+            if (string.Equals(groupNames[i], oldName, StringComparison.OrdinalIgnoreCase))
+            {
+                groupNames[i] = newName;
+            }
+        }
+    }
+
+    private async void RemoveGroupRowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.DataContext is GroupConfig group)
+        {
+            await RemoveGroupAsync(group);
+        }
+    }
+
+    private async void RemoveGroupBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (GroupsGrid.SelectedItem is GroupConfig selected)
+        {
+            await RemoveGroupAsync(selected);
+        }
+        else
+        {
+            await ShowInfoAsync("Remove Group", "Select a group first.");
+        }
+    }
+
+    private async Task RemoveGroupAsync(GroupConfig group)
+    {
+        if (!await ShowConfirmAsync(
+                "Remove Group",
+                $"Remove group '{group.Name}'?\n\nIts {group.MemberCount} member account(s) will be kept; only the group and its folder permissions are removed.",
+                "Remove"))
+        {
+            return;
+        }
+
+        // Clean stale group references from all shares before saving
+        foreach (var share in _shares)
+        {
+            share.ReadOnlyGroups.RemoveAll(g => string.Equals(g, group.Name, StringComparison.OrdinalIgnoreCase));
+            share.ReadWriteGroups.RemoveAll(g => string.Equals(g, group.Name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _groups.Remove(group);
         await AutoSaveAndApplyAsync();
     }
 
@@ -2458,6 +2936,17 @@ public partial class MainWindow : Window
     }
 
     // --- Search, Clean 5-Type Filtering & Startup Helpers ---
+    private bool FilterOpenFileItem(object obj)
+    {
+        if (obj is not OpenFileRow row) return false;
+        var q = OpenFilesSearchBox?.Text.Trim();
+        if (string.IsNullOrEmpty(q)) return true;
+        return row.Username.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               row.MachineName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               row.ClientEndPoint.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               row.DisplayPath.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool FilterShareItem(object obj)
     {
         if (obj is not ShareConfig share) return false;
@@ -2477,6 +2966,16 @@ public partial class MainWindow : Window
                user.AuthTypeDisplay.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
+    private bool FilterGroupItem(object obj)
+    {
+        if (obj is not GroupConfig group) return false;
+        var q = GroupsSearchBox?.Text.Trim();
+        if (string.IsNullOrEmpty(q)) return true;
+        return group.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               group.Description.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               group.MembersDisplay.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool FilterImportWinItem(object obj)
     {
         if (obj is not ImportWindowsUserRow row) return false;
@@ -2486,11 +2985,17 @@ public partial class MainWindow : Window
                row.FullName.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
+    private void OpenFilesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+        CollectionViewSource.GetDefaultView(_openFiles)?.Refresh();
+
     private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_shares)?.Refresh();
 
     private void UsersSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_users)?.Refresh();
+
+    private void GroupsSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+        CollectionViewSource.GetDefaultView(_groups)?.Refresh();
 
     private void LogsFilter_Changed(object sender, EventArgs e) => ApplyLogsFilter();
 
@@ -3132,8 +3637,10 @@ public partial class MainWindow : Window
     private IEnumerable<(string Key, System.Windows.Controls.DataGrid Grid)> GetManagedGrids()
     {
         yield return ("SessionsGrid", SessionsGrid);
+        yield return ("OpenFilesGrid", OpenFilesGrid);
         yield return ("SharesGrid", SharesGrid);
         yield return ("UsersGrid", UsersGrid);
+        yield return ("GroupsGrid", GroupsGrid);
     }
 
     private async void DonateComingSoonBtn_Click(object sender, RoutedEventArgs e) =>
