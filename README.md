@@ -27,7 +27,7 @@
 
 ---
 
-**OpenSMB** is a free, open-source `.NET 8` SMB2/SMB3 file server and dark-themed control panel that turns any **Windows 10 or Windows 11** PC into a fast, manageable local **NAS**. Windows's built-in file sharing (`LanmanServer` / `srv2.sys`) caps incoming connections at **20 concurrent users/sessions**—OpenSMB removes that limit in user space over **TCP Port 445** while giving you **complete, centralized control** from one dashboard: manage OpenSMB or imported Windows user accounts, per-folder Read/Write permissions, low-disk write protection, Brute-Force auto-ban shield, hybrid IP Allow + Block rules, Read/Write speed caps up to 10 Gbps, live 10-minute Disk I/O graphs, real-time multi-select sessions with sticky recent file access logs, persistent logs, and encrypted backups without restarts. Clients connect natively via **Windows File Explorer** (`\\<Host-IP>\Share`), **Mapped Network Drives** (`Z:\`), macOS, Linux, Android, and iOS.
+**OpenSMB** is a free, open-source `.NET 8` SMB2/SMB3 file server and dark-themed control panel that turns any **Windows 10 or Windows 11** PC into a fast, manageable local **NAS**. Windows's built-in file sharing (`LanmanServer` / `srv2.sys`) caps incoming connections at **20 concurrent users/sessions**—OpenSMB removes that limit in user space over **TCP Port 445** while giving you **complete, centralized control** from one dashboard: manage OpenSMB or imported Windows user accounts (single or multi-select), organize users into **Groups**, set per-user/per-group folder Read/Write permissions, monitor live **Open Files** across connected devices, enforce low-disk write protection, Brute-Force auto-ban shield, hybrid Block + Allow IP rules, Read/Write speed caps up to 10 Gbps, live 10-minute Disk I/O graphs, persistent logs, and encrypted backups without restarts. Clients connect natively via **Windows File Explorer** (`\\<Host-IP>\Share`), **Mapped Network Drives** (`Z:\`), macOS, Linux, Android, and iOS.
 
 <p align="center">
   <img src="assets/SS-Dashboard-01.png" alt="OpenSMB Dashboard — Live 10-Minute Disk Throughput Graph and Quick Connect" width="880" />
@@ -51,11 +51,11 @@
 | :--- | :--- | :--- |
 | Concurrent Inbound Connections | Hard-capped at **20 users/sessions** | **Unlimited** concurrent LAN connections |
 | Full Management &amp; Control | Scattered across Windows menus &amp; NTFS dialogs | **Centralized dashboard** with instant live updates (no restarts) |
-| Per-User Folder Permissions | Complex NTFS + Share ACL setup | Clean per-folder **Read-Only / Read &amp; Write / Custom** access |
+| Per-User &amp; Group Permissions | Complex NTFS + Share ACL setup | Team **Groups** + clean **Read-Only / Read &amp; Write / Custom** access |
 | IP Access Control | Separate Windows Firewall rules only | **Hybrid Allow + Block IP/CIDR lists** applied live |
 | Brute-Force &amp; Disk Safety | No built-in SMB auto-ban or share write quota | **Auto-Ban Shield** after failed logins + **Low-Disk Write Protection** |
 | Bandwidth &amp; Idle Control | None | Live **Max Read / Write caps (up to 1000 MB/s)** + **Idle Disconnect** |
-| Live Session &amp; Disk Visibility | Basic Computer Management MMC | **10-min Disk I/O graph**, 1s sessions &amp; **Session Details** popup |
+| Live Session, Open Files &amp; Disk Visibility | Basic Computer Management MMC | **10-min Disk I/O graph**, 1s sessions, **Open Files** view &amp; **Session Details** popup |
 | Audit Logs &amp; Backups | Scattered Windows Event Logs | **Persistent rotating logs** (time-filtered) + **AES-256-GCM backups** |
 
 ---
@@ -134,10 +134,10 @@ dotnet test OpenSMB.sln -c Release
 - `assets/` — Transparent Windows 11 app icons (`OpenSMB.ico`, `OpenSMB.png`) and UI screenshots (`SS-Dashboard-01.png`, `SS-Dashboard-02.png`, `SS-Dashboard-03.png`).
 - `installer/` — Inno Setup 6 script (`OpenSMB.iss`) supporting Full & Slim builds, smart upgrades, crash recovery, and uninstall cleanup.
 - `scripts/` — `Build-Installer.ps1`, `Free-Port445.ps1`, `Restore-WindowsSharing.ps1`.
-- `src/OpenSMB.Core/` — Shared models, DPAPI credential protector, AES-256-GCM `ConfigBackupService`, hybrid CIDR `IpFilterEvaluator`, ACL-secured `ConfigStore`, and IPC protocol.
+- `src/OpenSMB.Core/` — Shared models (`AppConfig`, `GroupConfig`), DPAPI credential protector, AES-256-GCM `ConfigBackupService`, `ShareAccessEvaluator`, hybrid CIDR `IpFilterEvaluator`, ACL-secured `ConfigStore`, and IPC protocol.
 - `src/OpenSMB.Service/` — Windows Worker Service hosting `OpenSmbServerEngine`, `HybridNtlmMechanism` / `WindowsAccountEnumerator`, `BruteForceTracker` / `AuditingNtlmMechanism`, `SessionAccessTracker`, `ObservableFileStore`, `Port445Manager`, persistent `RollingFileLoggerProvider`, and `NamedPipeControlServer`.
-- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with 10-minute throughput chart, Session Details inspector, System Tray integration, and GitHub updater.
-- `tests/OpenSMB.Tests/` — xUnit test suite covering DPAPI security, hybrid IP filtering, auto-ban tracking, low-disk write protection, backup round-trips, log persistence, access evaluation, and file audit tracking.
+- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with 10-minute throughput chart, live Open Files monitor, Groups manager, Session Details inspector, System Tray integration, and GitHub updater.
+- `tests/OpenSMB.Tests/` — xUnit test suite covering DPAPI security, group &amp; share access evaluation (`ShareAccessEvaluatorTests`), hybrid IP filtering, auto-ban tracking, low-disk write protection, backup round-trips, log persistence, layout preferences, and file audit tracking.
 - `tools/OpenSMB.StressTest/` — Multi-session `SMB2Client` stress-testing console tool.
 
 ---

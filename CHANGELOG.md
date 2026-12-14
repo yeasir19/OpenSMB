@@ -2,6 +2,27 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.5.8] - 2026-12-14
+
+### Added
+- **Team Groups & Group-Based Permissions (`PageGroups`, `ShareAccessEvaluator`):**
+  - Added a dedicated **Groups** page (`GroupConfig`) to create, edit, and remove user groups containing OpenSMB and/or imported Windows accounts.
+  - Share Editor custom permissions now list both **Users** and **Groups** (`Type` column), evaluated via `ShareAccessEvaluator` using Windows-style allow-union permissions on every live SMB share access check.
+  - Persists groups in DPAPI/ACL-secured `config.json` and encrypted `.json` backups (`ConfigStore` + `ConfigBackupService`), automatically pruning deleted user/group references.
+- **Live Open Files Monitoring (`PageOpenFiles`):**
+  - Added a dedicated **Open Files** sidebar page with live active file count badge, 1-second flicker-free refresh, search filtering, an **Include recently closed** toggle, and right-click `Copy Path` / `Disconnect Device` actions.
+- **Users & Access Multi-Select Delete:**
+  - Enabled `Ctrl`/`Shift` multi-row selection on `UsersGrid` with a **Remove Selected (`n`)** bottom button and dynamic right-click `Remove N Users` confirmation that cleans user references from shares and groups in one atomic save.
+  - Thanks to `@Ahsann4567` (PR #10) for contributing Groups, Live Open Files, and Multi-Select User Delete.
+
+### Changed
+- **Sidebar & Server Status Polish:**
+  - Removed the version pill beside `OpenSMB` in the left sidebar (version remains cleanly shown on **About**).
+  - Centered the Server Control Card status indicator (`StatusDot` + `StatusBadgeText`) and simplified the active label to **`RUNNING`** (green, without `:445`) alongside yellow **`STOPPED`**.
+- **Users & Access & IP Access Control Layout:**
+  - Moved `+ Add User...` to the **Users & Access** bottom action bar alongside `Remove Selected` and `Import Windows Users...`, removing the redundant bottom `Edit / Reset Password...` button (edit/reset remains on double-click and right-click).
+  - Renamed **IP Access Control (Allow + Block Together)** to **IP Access Control** and placed **Blocked IPs / Subnets (Priority)** on the left and **Allowed IPs / Subnets** on the right.
+
 ## [v1.5.7] - 2026-12-14
 
 ### Fixed

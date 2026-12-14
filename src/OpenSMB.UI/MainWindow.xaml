@@ -29,12 +29,7 @@
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,0,0,18">
                     <Image Source="pack://application:,,,/Assets/OpenSMB.png" Width="38" Height="38" Margin="0,0,12,0"/>
                     <StackPanel VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
-                            <Border Background="#1E3A8A" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v1.5.7" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD"/>
-                            </Border>
-                        </StackPanel>
+                        <TextBlock Text="OpenSMB" FontSize="19" FontWeight="Bold" Foreground="White"/>
                         <TextBlock Text="Local Network File Sharing" FontSize="11" Foreground="{StaticResource TextMuted}"/>
                     </StackPanel>
                 </StackPanel>
@@ -42,7 +37,7 @@
                 <!-- Server Control Card -->
                 <Border DockPanel.Dock="Top" Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="14" Margin="0,0,0,18" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                     <StackPanel>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10"
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,10"
                                     Cursor="Hand" MouseLeftButtonUp="SidebarStatus_Click" ToolTip="Click to open Server Settings">
                             <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="#EF4444" Margin="0,0,8,0"/>
                             <TextBlock x:Name="StatusBadgeText" Text="CONNECTING..." FontWeight="Bold" FontSize="12" Foreground="#FCA5A5"/>
@@ -600,16 +595,13 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="220"/>
-                        <ColumnDefinition Width="10"/>
-                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
                         <TextBlock Text="Users &amp; Access" FontSize="24" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Add OpenSMB users or import existing Windows accounts — Ctrl/Shift-click to select multiple, right-click a row or click Active to manage" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="Add OpenSMB users or import existing Windows accounts — Ctrl/Shift-click to select multiple, double-click or right-click a row to edit" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <TextBox x:Name="UsersSearchBox" Grid.Column="1" Height="36" VerticalAlignment="Center"
                              Tag="Search here..." ToolTip="Search users by username or full name" TextChanged="UsersSearchBox_TextChanged"/>
-                    <Button Grid.Column="3" Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Height="36" VerticalAlignment="Center"/>
                 </Grid>
 
                 <!-- Users Grid -->
@@ -664,7 +656,7 @@
                     <Button x:Name="RemoveSelectedUsersBtn" Content="Remove Selected" Click="RemoveSelectedUsersBtn_Click"
                             Style="{StaticResource PrimaryBtn}" Background="#991B1B" IsEnabled="False" Margin="0,0,8,4"/>
                     <Button x:Name="ImportWindowsUsersBtn" Content="Import Windows Users..." Click="ImportWindowsUsersBtn_Click" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,4"/>
-                    <Button Content="Edit / Reset Password..." Click="EditUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Margin="0,0,0,4"/>
+                    <Button Content="+ Add User..." Click="AddUserModalBtn_Click" Style="{StaticResource PrimaryBtn}" Margin="0,0,0,4"/>
                 </WrapPanel>
             </Grid>
 
@@ -911,21 +903,21 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Hybrid IP Access Control (Allow + Block Together) -->
+                    <!-- IP Access Control -->
                     <Border Background="{StaticResource SurfaceDark}" CornerRadius="10" Padding="18" Margin="0,0,0,14" BorderBrush="{StaticResource BorderDark}" BorderThickness="1">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <TextBlock Text="IP Access Control (Allow + Block Together)" FontSize="15" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
+                                <TextBlock Text="IP Access Control" FontSize="15" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
-                                        ToolTip="Combine Allow and Block rules simultaneously. Block rules always take priority."
-                                        Tag="Enable this to combine Allow and Block IP lists at the same time. Example: allow 192.168.1.0/24 while blocking 192.168.1.50. Blocked IPs are always denied first."/>
+                                        ToolTip="Combine Block and Allow rules simultaneously. Block rules always take priority."
+                                        Tag="Enable this to combine Block and Allow IP lists at the same time. Example: allow 192.168.1.0/24 while blocking 192.168.1.50. Blocked IPs are always denied first."/>
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                                 <CheckBox x:Name="EnableIpFilterCheck" Content="Enable IP Access Control rules" Foreground="White" VerticalAlignment="Center"/>
                                 <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
                                         ToolTip="When unchecked, all devices on your local network can attempt to connect."
-                                        Tag="When checked, OpenSMB enforces both Allowed and Blocked IP/CIDR lists below. Leave Allowed empty to allow everyone except Blocked IPs."/>
+                                        Tag="When checked, OpenSMB enforces both Blocked and Allowed IP/CIDR lists below. Leave Allowed empty to allow everyone except Blocked IPs."/>
                             </StackPanel>
 
                             <Grid Margin="0,0,0,12">
@@ -937,6 +929,18 @@
 
                                 <StackPanel Grid.Column="0">
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <TextBlock Text="Blocked IPs / Subnets (Priority)" FontSize="12.5" Foreground="#FCA5A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
+                                                ToolTip="Always blocked first, even if covered by an Allowed subnet. Example: 192.168.1.50"
+                                                Tag="Always denied immediately — overrides any Allowed rule. Use single IPs or CIDR subnets separated by commas or newlines. Example: 192.168.1.50"/>
+                                    </StackPanel>
+                                    <TextBox x:Name="BlockedIpRulesBox" Height="78" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                             Tag="e.g. 192.168.1.50&#x0a;10.0.0.99&#x0a;(Always blocked first, overrides Allowed)"
+                                             ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.50)"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                         <TextBlock Text="Allowed IPs / Subnets" FontSize="12.5" Foreground="#6EE7B7" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
                                                 ToolTip="Leave empty to allow any non-blocked IP. Separate entries by comma or newline (e.g. 192.168.1.0/24)."
@@ -945,18 +949,6 @@
                                     <TextBox x:Name="AllowedIpRulesBox" Height="78" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
                                              Tag="e.g. 192.168.1.0/24&#x0a;192.168.1.25&#x0a;(Leave empty to allow all non-blocked IPs)"
                                              ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.0/24)"/>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="2">
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <TextBlock Text="Blocked IPs / Subnets (Priority)" FontSize="12.5" Foreground="#FCA5A5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <Button Style="{StaticResource InfoIconBtnStyle}" Click="FieldTipBtn_Click"
-                                                ToolTip="Always blocked first, even if covered by an Allowed subnet. Example: 192.168.1.50"
-                                                Tag="Always denied immediately — overrides any Allowed rule above. Use single IPs or CIDR subnets separated by commas or newlines. Example: 192.168.1.50"/>
-                                    </StackPanel>
-                                    <TextBox x:Name="BlockedIpRulesBox" Height="78" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
-                                             Tag="e.g. 192.168.1.50&#x0a;10.0.0.99&#x0a;(Always blocked first, overrides Allowed)"
-                                             ToolTip="Comma or line separated IPs/CIDR (e.g. 192.168.1.50)"/>
                                 </StackPanel>
                             </Grid>
 
@@ -1152,7 +1144,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                     <TextBlock Text="OpenSMB" FontSize="24" FontWeight="Bold" Foreground="White"/>
                                     <Border Background="#1D4ED8" CornerRadius="6" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.7" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
+                                        <TextBlock x:Name="AboutVersionText" Text="v1.5.8" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="Turn any Windows 10 or 11 PC into a fast, manageable local NAS — unlimited SMB2/SMB3 sharing beyond the 20-user cap" FontSize="14" Foreground="#E2E8F0" TextWrapping="Wrap" Margin="0,0,0,10"/>

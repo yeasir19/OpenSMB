@@ -27,7 +27,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.5.7";
+    private const string AppVersion = "v1.5.8";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -828,7 +828,7 @@ public partial class MainWindow : Window
 
         if (_isServerRunning)
         {
-            SetStatusIndicator($"RUNNING :{status.Port}", "#10B981", "#6EE7B7");
+            SetStatusIndicator("RUNNING", "#10B981", "#6EE7B7");
             StartStopBtn.Content = "Stop Server";
             StartStopBtn.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#B91C1C")!;
         }
