@@ -128,7 +128,15 @@ public static class UiLayoutPreferences
         try
         {
             var prefs = grid.Columns
-                .Select(c => new ColumnWidthPref(c.Width.Value, c.Width.UnitType))
+                .Select(c =>
+                {
+                    bool validValue = !double.IsNaN(c.Width.Value) && !double.IsInfinity(c.Width.Value) && c.Width.Value > 0;
+                    double val = validValue ? c.Width.Value : Math.Max(24, c.ActualWidth);
+                    var unit = !validValue || c.Width.UnitType == DataGridLengthUnitType.Auto
+                        ? DataGridLengthUnitType.Pixel
+                        : c.Width.UnitType;
+                    return new ColumnWidthPref(val, unit);
+                })
                 .ToList();
             var json = SerializeColumnWidths(prefs);
 
@@ -160,11 +168,18 @@ public static class UiLayoutPreferences
                 if (!col.CanUserResize) continue;
 
                 var p = prefs[i];
-                if (p.UnitType == DataGridLengthUnitType.Pixel && p.Value >= Math.Max(24, col.MinWidth))
+                if (p.UnitType == DataGridLengthUnitType.Pixel &&
+                    !double.IsNaN(p.Value) &&
+                    !double.IsInfinity(p.Value) &&
+                    p.Value >= Math.Max(24, col.MinWidth))
                 {
                     col.Width = new DataGridLength(p.Value, DataGridLengthUnitType.Pixel);
                 }
-                else if (p.UnitType == DataGridLengthUnitType.Star && p.Value > 0)
+                else if (p.UnitType == DataGridLengthUnitType.Star &&
+                         col.Width.IsStar &&
+                         !double.IsNaN(p.Value) &&
+                         !double.IsInfinity(p.Value) &&
+                         p.Value > 0)
                 {
                     col.Width = new DataGridLength(p.Value, DataGridLengthUnitType.Star);
                 }

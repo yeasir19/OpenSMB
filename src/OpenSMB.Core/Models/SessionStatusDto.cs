@@ -18,6 +18,28 @@ public sealed class ServerStatusDto
     public double ReadBytesPerSec { get; set; }
     public double WriteBytesPerSec { get; set; }
     public List<AutoBannedIpDto> AutoBannedIps { get; set; } = new();
+    public bool IsFtpRunning { get; set; }
+    public int FtpPort { get; set; } = 21;
+    public string FtpError { get; set; } = string.Empty;
+    public int FtpActiveSessionCount { get; set; }
+    public int FtpPassivePortStart { get; set; } = 50000;
+    public int FtpPassivePortEnd { get; set; } = 50100;
+    public int FtpPassivePortsInUse { get; set; }
+    public bool FtpTlsEnabled { get; set; }
+    public bool FtpRequireTls { get; set; }
+    public string FtpCertThumbprint { get; set; } = string.Empty;
+    public List<FtpSessionDto> FtpSessions { get; set; } = new();
+    public Dictionary<string, DateTimeOffset> UserLastAccessUtc { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class FtpSessionDto
+{
+    public int SessionId { get; set; }
+    public string ClientEndPoint { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string ProtocolLabel { get; set; } = "FTP";
+    public string CurrentPath { get; set; } = "/";
+    public DateTimeOffset ConnectedUtc { get; set; }
 }
 
 public sealed class AutoBannedIpDto

@@ -2,6 +2,32 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.5.9] - 2026-12-15
+
+### Added
+- **Built-In Optional FTP & Encrypted FTPS Server (`OpenFtpServer`, `PageFtp`):**
+  - Off by default under Settings; enabling FTP adds a dedicated **FTP** sidebar tab featuring LAN IP selector, optional account selector, FTP / FTPS (`ftps://`) mode toggle, 1-click link/host copy, **Open in Explorer**, scannable QR code (`QrCodeGenerator`), live **Test Connection** check, and active **Port & Passive Range** usage readout (`50000–50100`, 101 passive ports).
+  - Supports **Explicit FTPS (`AUTH TLS` / `PBSZ 0` / `PROT P`)** with an auto-generated persistent RSA 2048-bit self-signed TLS certificate (`ftp-tls.pfx`), DualMode IPv4/IPv6 listeners, optional **Require encrypted FTPS connections** policy, and automatic Windows Firewall configuration (`Private`, `Domain`, `Public`).
+  - Enforces the exact same OpenSMB/Windows accounts, Group & Share Read/Write permissions, hybrid IP Allow/Block rules, Brute-Force Auto-Ban Shield (exempting anonymous browser probes), bandwidth limits, and Low-Disk Write Protection.
+- **User Account Status & Persistent Last Access (`UserAccessStore`):**
+  - Added **Status** (`Enabled` / `Disabled`) and **Last Login / Access** columns to **Users & Access** (`UsersGrid`), backed by `UserAccessStore` in `ProgramData\OpenSMB`.
+- **Scheduled Silent Auto-Update & In-Use Update Alerts:**
+  - Added **Auto Download Update and Install** with daily `Install Time` (`Hour : Minute`) scheduling (SHA-256 verified `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1`) and periodic in-app update notifications while running or restored from System Tray.
+- **About Page `What's New` & Plain-Language Settings Reorganization:**
+  - Reorganized **Settings** into clear categories (**General & Updates**, **File Sharing & Speed**, **Security & Device Access**, **Backup & Restore**, and **Advanced Settings** at the bottom) with hover/clickable tooltips, bottom `"Settings saved"` toast notification, and sticky unsaved-changes bar (`Discard` / `Save & Apply Settings`, warning before leaving Settings).
+  - Reorganized **About** and added a **What's New** highlights card.
+
+### Changed
+- **User Activity (`PageOpenFiles` -> `User Activity`):**
+  - Renamed the **Open Files** sidebar option to **User Activity** (without sidebar count badge), moved its empty state inside the table card, added bottom `Copy Path` / `Disconnect Device` buttons, converted rows to in-place `INotifyPropertyChanged` updates, and filtered out parent/root directory handles so only each user's currently accessed folder(s)/file(s) display.
+- **Smooth Column Resizing & Empty-State Guides:**
+  - Switched all 5 DataGrids to explicit pixel initial column widths with `MinWidth`/`MaxWidth` constraints (preserving `52px` delete buttons), wider header resize grippers, and helpful empty-state panels across Sessions, User Activity, Shared Folders, and Groups.
+
+### Fixed
+- **Settings Dirty Detection & FTP Config Persistence:** Fixed `ConfigStore.SanitizeForClient` dropping FTP settings on client reload and implemented `ComputeSettingsAreDirty()` so reverting settings hides the unsaved footer bar accurately.
+- **Elevated Explorer Drag & Drop (`PageShares`):** Added Win32 `WM_DROPFILES` UIPI message filter bypass (`ChangeWindowMessageFilterEx`, `RevokeDragDrop`, `DragAcceptFiles`, `HwndSource` hook) so dragging folders from normal Windows Explorer into elevated OpenSMB works reliably.
+- **Column Header `Reset Column Widths` Context Menu:** Updated `DataGrid_PreviewMouseRightButtonDown` and `DataGrid_ContextMenuOpening` to allow `DataGridColumnHeader` right-click menus even on empty grids.
+
 ## [v1.5.8] - 2026-12-14
 
 ### Added

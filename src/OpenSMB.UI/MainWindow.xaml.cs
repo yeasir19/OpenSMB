@@ -7,11 +7,14 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -27,7 +30,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.5.8";
+    private const string AppVersion = "v1.5.9";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -120,8 +123,14 @@ public partial class MainWindow : Window
         public SolidColorBrush AccessFg { get; init; } = new(System.Windows.Media.Color.FromRgb(110, 231, 183));
     }
 
-    public sealed class OpenFileRow
+    public sealed class OpenFileRow : INotifyPropertyChanged
     {
+        private string _access = "Read";
+        private int _handleCount;
+        private bool _isOpen;
+        private DateTimeOffset _firstOpenedUtc;
+        private DateTimeOffset _lastAccessedUtc;
+
         public string Key { get; init; } = string.Empty;
         public string Username { get; init; } = string.Empty;
         public string MachineName { get; init; } = string.Empty;
@@ -129,23 +138,104 @@ public partial class MainWindow : Window
         public string ShareName { get; init; } = string.Empty;
         public string DisplayPath { get; init; } = string.Empty;
         public string RelativePath { get; init; } = string.Empty;
-        public string Access { get; init; } = "Read";
-        public int HandleCount { get; init; }
-        public bool IsOpen { get; init; }
-        public string StateLabel => IsOpen ? "OPEN" : "RECENT";
-        public DateTimeOffset FirstOpenedUtc { get; init; }
-        public DateTimeOffset LastAccessedUtc { get; init; }
-        public string OpenSinceLabel => FirstOpenedUtc.ToLocalTime().ToString("HH:mm:ss");
-        public string LastActivityLabel => LastAccessedUtc.ToLocalTime().ToString("HH:mm:ss");
+
+        public string Access
+        {
+            get => _access;
+            set
+            {
+                if (!string.Equals(_access, value, StringComparison.Ordinal))
+                {
+                    _access = value;
+                    OnPropertyChanged(nameof(Access));
+                }
+            }
+        }
+
+        public int HandleCount
+        {
+            get => _handleCount;
+            set
+            {
+                if (_handleCount != value)
+                {
+                    _handleCount = value;
+                    OnPropertyChanged(nameof(HandleCount));
+                }
+            }
+        }
+
+        public bool IsOpen
+        {
+            get => _isOpen;
+            set
+            {
+                if (_isOpen != value)
+                {
+                    _isOpen = value;
+                    OnPropertyChanged(nameof(IsOpen));
+                    OnPropertyChanged(nameof(StateLabel));
+                }
+            }
+        }
+
+        public string StateLabel => _isOpen ? "OPEN" : "RECENT";
+
+        public DateTimeOffset FirstOpenedUtc
+        {
+            get => _firstOpenedUtc;
+            set
+            {
+                if (_firstOpenedUtc != value)
+                {
+                    _firstOpenedUtc = value;
+                    OnPropertyChanged(nameof(FirstOpenedUtc));
+                    OnPropertyChanged(nameof(OpenSinceLabel));
+                }
+            }
+        }
+
+        public DateTimeOffset LastAccessedUtc
+        {
+            get => _lastAccessedUtc;
+            set
+            {
+                if (_lastAccessedUtc != value)
+                {
+                    _lastAccessedUtc = value;
+                    OnPropertyChanged(nameof(LastAccessedUtc));
+                    OnPropertyChanged(nameof(LastActivityLabel));
+                }
+            }
+        }
+
+        public string OpenSinceLabel => _firstOpenedUtc.ToLocalTime().ToString("HH:mm:ss");
+        public string LastActivityLabel => _lastAccessedUtc.ToLocalTime().ToString("HH:mm:ss");
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnPropertyChanged(string name) =>
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
     private readonly PipeControlClient _pipe = new();
     private readonly GitHubUpdaterService _updater = new();
     private readonly DispatcherTimer _pollTimer;
+    private readonly DispatcherTimer _updatePollTimer;
     private readonly DispatcherTimer _layoutSaveTimer;
     private readonly Dictionary<string, List<ColumnWidthPref>> _defaultGridWidths = new(StringComparer.Ordinal);
     private bool _layoutReady;
     private WindowState _preferredWindowState = WindowState.Normal;
+
+    private DateTimeOffset _lastUpdateCheckUtc = DateTimeOffset.MinValue;
+    private string _lastNotifiedUpdateVersion = string.Empty;
+    private string _lastAutoInstallDateKey = string.Empty;
+    private bool _isAutoUpdating;
+    private UpdateCheckResult? _deferredPopupUpdate;
+    private string _selectedFtpHostAddress = Environment.MachineName;
+    private string _selectedFtpUsername = string.Empty;
+    private CancellationTokenSource? _settingsToastCts;
+    private readonly ObservableCollection<FtpSessionDto> _ftpSessions = new();
 
     private WinForms.NotifyIcon? _trayIcon;
     private bool _allowExit;
@@ -158,6 +248,8 @@ public partial class MainWindow : Window
     private bool _configLoaded;
     private bool _isLoadingConfig;
     private bool _isSavingConfig;
+    private bool _hasUnsavedSettings;
+    private bool _isSuppressingSettingsDirty;
     private string _selectedHostAddress = Environment.MachineName;
     private string _selectedDashboardShare = string.Empty;
     private UIElement? _currentPage;
@@ -169,7 +261,7 @@ public partial class MainWindow : Window
     private UserConfig? _editingUserOriginal;
     private int _editingGroupIndex = -1;
     private string? _editingGroupOriginalName;
-    private TaskCompletionSource<bool>? _alertTcs;
+    private TaskCompletionSource<int>? _alertTcs;
     private TaskCompletionSource<string?>? _backupPassTcs;
     private bool _backupPassRequireConfirm;
 
@@ -221,6 +313,7 @@ public partial class MainWindow : Window
         ModalUserPermGrid.ItemsSource = _sharePermissionRows;
         SessionFilesList.ItemsSource = _sessionDetailFiles;
         AutoBannedIpsList.ItemsSource = _autoBannedIps;
+        FtpPageSessionsList.ItemsSource = _ftpSessions;
 
         CollectionViewSource.GetDefaultView(_openFiles).Filter = FilterOpenFileItem;
         CollectionViewSource.GetDefaultView(_shares).Filter = FilterShareItem;
@@ -228,7 +321,10 @@ public partial class MainWindow : Window
         CollectionViewSource.GetDefaultView(_groups).Filter = FilterGroupItem;
         CollectionViewSource.GetDefaultView(_importWindowsRows).Filter = FilterImportWinItem;
 
+        AttachSettingsDirtyListeners();
+        UpdateEmptyStates();
         PopulateNetworkOptions();
+        PopulateAutoUpdateTimeOptions();
         InitializeSystemTray();
 
         _layoutSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
@@ -259,6 +355,9 @@ public partial class MainWindow : Window
             }
         };
 
+        _updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        _updatePollTimer.Tick += async (_, _) => await TickUpdateMonitorAsync();
+
         if (App.StartMinimized)
         {
             ShowInTaskbar = false;
@@ -266,14 +365,18 @@ public partial class MainWindow : Window
             Hide();
         }
 
+        SourceInitialized += (_, _) => AttachHwndFileDropHook();
+
         Loaded += async (_, _) =>
         {
+            ConfigureUiPiFileDrop();
             AttachGridColumnWidthListeners();
             _layoutReady = true;
             await LoadConfigAsync();
             await RefreshStatusAsync();
             UpdateQuickAccessText();
             _pollTimer.Start();
+            _updatePollTimer.Start();
             _ = CheckUpdateQuietlyAsync();
         };
 
@@ -281,22 +384,33 @@ public partial class MainWindow : Window
     }
 
     // --- Centered In-Window Dialog & Passphrase Helpers ---
-    private Task ShowInfoAsync(string title, string message) =>
-        ShowOverlayAlertAsync(title, message, isConfirm: false, okLabel: "OK");
+    private async Task ShowInfoAsync(string title, string message) =>
+        _ = await ShowOverlayAlertAsync(title, message, isConfirm: false, okLabel: "OK");
 
-    private Task<bool> ShowConfirmAsync(string title, string message, string yesLabel = "Yes", string noLabel = "Cancel") =>
-        ShowOverlayAlertAsync(title, message, isConfirm: true, okLabel: yesLabel, cancelLabel: noLabel);
+    private async Task<bool> ShowConfirmAsync(string title, string message, string yesLabel = "Yes", string noLabel = "Cancel") =>
+        await ShowOverlayAlertAsync(title, message, isConfirm: true, okLabel: yesLabel, cancelLabel: noLabel) == 1;
 
-    private Task<bool> ShowOverlayAlertAsync(string title, string message, bool isConfirm, string okLabel = "OK", string cancelLabel = "Cancel")
+    private Task<int> ShowThreeButtonPromptAsync(string title, string message, string okLabel, string discardLabel, string cancelLabel) =>
+        ShowOverlayAlertAsync(title, message, isConfirm: true, okLabel: okLabel, cancelLabel: cancelLabel, discardLabel: discardLabel);
+
+    private Task<int> ShowOverlayAlertAsync(
+        string title,
+        string message,
+        bool isConfirm,
+        string okLabel = "OK",
+        string cancelLabel = "Cancel",
+        string? discardLabel = null)
     {
-        _alertTcs?.TrySetResult(false);
-        _alertTcs = new TaskCompletionSource<bool>();
+        _alertTcs?.TrySetResult(0);
+        _alertTcs = new TaskCompletionSource<int>();
 
         AlertTitleText.Text = title;
         AlertMessageText.Text = message;
         AlertOkBtn.Content = okLabel;
         AlertCancelBtn.Content = cancelLabel;
         AlertCancelBtn.Visibility = isConfirm ? Visibility.Visible : Visibility.Collapsed;
+        AlertDiscardBtn.Content = discardLabel ?? "Discard";
+        AlertDiscardBtn.Visibility = !string.IsNullOrEmpty(discardLabel) ? Visibility.Visible : Visibility.Collapsed;
         AlertOverlay.Visibility = Visibility.Visible;
 
         return _alertTcs.Task;
@@ -305,13 +419,19 @@ public partial class MainWindow : Window
     private void AlertOkBtn_Click(object sender, RoutedEventArgs e)
     {
         AlertOverlay.Visibility = Visibility.Collapsed;
-        _alertTcs?.TrySetResult(true);
+        _alertTcs?.TrySetResult(1);
+    }
+
+    private void AlertDiscardBtn_Click(object sender, RoutedEventArgs e)
+    {
+        AlertOverlay.Visibility = Visibility.Collapsed;
+        _alertTcs?.TrySetResult(2);
     }
 
     private void AlertCancelBtn_Click(object sender, RoutedEventArgs e)
     {
         AlertOverlay.Visibility = Visibility.Collapsed;
-        _alertTcs?.TrySetResult(false);
+        _alertTcs?.TrySetResult(0);
     }
 
     private Task<string?> PromptBackupPassphraseAsync(string title, string subtitle, bool requireConfirm, string okLabel)
@@ -426,6 +546,13 @@ public partial class MainWindow : Window
             Activate();
             Topmost = true;
             Topmost = false;
+
+            if (_deferredPopupUpdate is not null && UpdateOverlay.Visibility != Visibility.Visible && SetupOverlay.Visibility != Visibility.Visible)
+            {
+                var deferred = _deferredPopupUpdate;
+                _deferredPopupUpdate = null;
+                ShowUpdateAvailablePopup(deferred);
+            }
         });
     }
 
@@ -451,6 +578,7 @@ public partial class MainWindow : Window
         else
         {
             _pollTimer.Stop();
+            _updatePollTimer.Stop();
             _trayIcon?.Dispose();
         }
     }
@@ -478,6 +606,18 @@ public partial class MainWindow : Window
         {
             HostEndpointCombo.SelectedIndex = 0;
             _selectedHostAddress = _endpointOptions[0].Address;
+            _selectedFtpHostAddress = _endpointOptions[0].Address;
+        }
+
+        if (FtpPageIpCombo is not null)
+        {
+            FtpPageIpCombo.ItemsSource = null;
+            FtpPageIpCombo.ItemsSource = _endpointOptions;
+            FtpPageIpCombo.SelectedValuePath = nameof(EndpointOption.Address);
+            if (_endpointOptions.Count > 0)
+            {
+                FtpPageIpCombo.SelectedIndex = 0;
+            }
         }
 
         var bindItems = new List<EndpointOption>
@@ -598,11 +738,25 @@ public partial class MainWindow : Window
         ?? _users.FirstOrDefault()?.Username
         ?? "<username>";
 
-    private void UpdateQuickAccessText()
+    public static string BuildFtpUrl(string hostAddress, int ftpPort, bool useFtps = false, string? username = null)
     {
-        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
+        var cleanHost = string.IsNullOrWhiteSpace(hostAddress) ? "localhost" : hostAddress.Trim();
+        var scheme = useFtps ? "ftps" : "ftp";
+        var authPrefix = string.IsNullOrWhiteSpace(username) ? string.Empty : $"{Uri.EscapeDataString(username.Trim())}@";
+        return ftpPort == 21 ? $"{scheme}://{authPrefix}{cleanHost}" : $"{scheme}://{authPrefix}{cleanHost}:{ftpPort}";
+    }
+
+    private string? GetActiveDashboardShare() =>
+        !string.IsNullOrWhiteSpace(_selectedDashboardShare)
             ? _selectedDashboardShare
             : _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
+
+    private int GetConfiguredFtpPortFromUi() =>
+        int.TryParse(FtpPortBox?.Text.Trim(), out int p) && p is >= 1 and <= 65535 ? p : 21;
+
+    private void UpdateQuickAccessText()
+    {
+        var activeShare = GetActiveDashboardShare();
         var sampleUser = GetSampleUsername();
 
         if (string.IsNullOrWhiteSpace(activeShare))
@@ -620,9 +774,169 @@ public partial class MainWindow : Window
                 $"Open in Windows File Explorer:\n  \\\\{_selectedHostAddress}\\{activeShare}\n\n" +
                 $"Map as a Network Drive (Command Prompt / PowerShell):\n  net use Z: \\\\{_selectedHostAddress}\\{activeShare} /user:{sampleUser} <password> /persistent:yes";
         }
+
+        UpdateFtpHintUi();
+    }
+
+    private void FtpPageIpCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (FtpPageIpCombo?.SelectedItem is EndpointOption opt)
+        {
+            _selectedFtpHostAddress = opt.Address;
+            RefreshFtpPageUi();
+        }
+    }
+
+    private void FtpPageUserCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        _selectedFtpUsername = (FtpPageUserCombo?.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? string.Empty;
+        RefreshFtpPageUi();
+    }
+
+    private void FtpPageMode_Changed(object sender, RoutedEventArgs e) => RefreshFtpPageUi();
+
+    private void PopulateFtpUserOptions()
+    {
+        if (FtpPageUserCombo is null) return;
+        var prev = _selectedFtpUsername;
+        FtpPageUserCombo.Items.Clear();
+        FtpPageUserCombo.Items.Add(new System.Windows.Controls.ComboBoxItem
+        {
+            Content = "(Ask when connecting)",
+            Tag = string.Empty
+        });
+
+        int selectIdx = 0;
+        foreach (var u in _users.Where(u => u.IsEnabled))
+        {
+            var idx = FtpPageUserCombo.Items.Add(new System.Windows.Controls.ComboBoxItem
+            {
+                Content = u.Username,
+                Tag = u.Username
+            });
+            if (!string.IsNullOrEmpty(prev) && string.Equals(u.Username, prev, StringComparison.OrdinalIgnoreCase))
+            {
+                selectIdx = idx;
+            }
+        }
+        FtpPageUserCombo.SelectedIndex = selectIdx;
+    }
+
+    private void UpdateFtpHintUi()
+    {
+        bool showFtpTab = _config.Server.EnableFtpServer || (_lastStatus?.IsFtpRunning == true);
+        if (NavFtpBtn is not null)
+        {
+            NavFtpBtn.Visibility = showFtpTab ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (!showFtpTab && ReferenceEquals(_currentPage, PageFtp))
+        {
+            ShowPage(PageSettings, NavSettingsBtn);
+        }
+
+        RefreshFtpPageUi();
+    }
+
+    private void RefreshFtpPageUi()
+    {
+        if (FtpPageUrlBox is null || FtpPageQrImage is null) return;
+
+        int port = _lastStatus?.IsFtpRunning == true
+            ? _lastStatus.FtpPort
+            : (_config.Server.FtpPort is >= 1 and <= 65535 ? _config.Server.FtpPort : 21);
+        int pasvStart = _lastStatus is not null && _lastStatus.FtpPassivePortStart >= 1024
+            ? _lastStatus.FtpPassivePortStart
+            : (_config.Server.FtpPassivePortStart is >= 1024 and <= 65535 ? _config.Server.FtpPassivePortStart : 50000);
+        int pasvEnd = _lastStatus is not null && _lastStatus.FtpPassivePortEnd >= pasvStart
+            ? _lastStatus.FtpPassivePortEnd
+            : (_config.Server.FtpPassivePortEnd >= pasvStart ? _config.Server.FtpPassivePortEnd : 50100);
+
+        int totalPorts = Math.Max(1, (pasvEnd - pasvStart) + 1);
+        int inUsePorts = Math.Clamp(_lastStatus?.FtpPassivePortsInUse ?? 0, 0, totalPorts);
+        int availPorts = totalPorts - inUsePorts;
+        int activeSessions = _lastStatus?.FtpActiveSessionCount ?? 0;
+
+        bool requireTls = _lastStatus?.FtpRequireTls ?? _config.Server.RequireFtps;
+        if (requireTls && FtpPageModeTlsRadio.IsChecked != true)
+        {
+            FtpPageModeTlsRadio.IsChecked = true;
+        }
+        FtpPageModePlainRadio.IsEnabled = !requireTls;
+        bool useFtps = FtpPageModeTlsRadio.IsChecked == true;
+
+        var ftpUrl = BuildFtpUrl(_selectedFtpHostAddress, port, useFtps, _selectedFtpUsername);
+
+        FtpPagePortsText.Text = $"Port {port}  •  Passive Range {pasvStart}–{pasvEnd}";
+        FtpPagePassiveUsageText.Text = $"{totalPorts} ports in range  •  {inUsePorts} in use  •  {availPorts} available  •  {activeSessions} active session(s)";
+        FtpPagePassiveBar.Value = totalPorts > 0 ? (inUsePorts * 100.0 / totalPorts) : 0;
+
+        FtpPageHostText.Text = _selectedFtpHostAddress;
+        FtpPagePortText.Text = port.ToString(CultureInfo.InvariantCulture);
+        FtpPageSecurityText.Text = requireTls ? "FTPS Required (TLS)" : "FTP + Explicit FTPS (TLS)";
+
+        var thumb = _lastStatus?.FtpCertThumbprint;
+        FtpPageCertText.Text = string.IsNullOrWhiteSpace(thumb)
+            ? "FTPS Explicit TLS (AUTH TLS) active when running"
+            : $"FTPS TLS Certificate SHA-1: {thumb}";
+
+        if (!string.Equals(FtpPageUrlBox.Text, ftpUrl, StringComparison.Ordinal))
+        {
+            FtpPageUrlBox.Text = ftpUrl;
+            FtpPageQrCaptionText.Text = ftpUrl;
+            FtpPageQrImage.Source = QrCodeGenerator.CreateWpfImage(ftpUrl);
+        }
+
+        var latestFtpSessions = _lastStatus?.FtpSessions ?? new List<FtpSessionDto>();
+        if (_ftpSessions.Count != latestFtpSessions.Count ||
+            !_ftpSessions.Select(x => $"{x.SessionId}|{x.Username}|{x.ProtocolLabel}|{x.CurrentPath}")
+                .SequenceEqual(latestFtpSessions.Select(x => $"{x.SessionId}|{x.Username}|{x.ProtocolLabel}|{x.CurrentPath}")))
+        {
+            _ftpSessions.Clear();
+            foreach (var s in latestFtpSessions)
+            {
+                _ftpSessions.Add(s);
+            }
+        }
+        FtpPageNoSessionsText.Visibility = _ftpSessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // --- Smooth Navigation ---
+    private async Task<bool> NavigateToPageAsync(UIElement activePage, Wpf.Controls.Button activeBtn)
+    {
+        if (ReferenceEquals(_currentPage, activePage)) return true;
+
+        if (ReferenceEquals(_currentPage, PageSettings) && _hasUnsavedSettings)
+        {
+            int choice = await ShowThreeButtonPromptAsync(
+                "Unsaved Server Settings",
+                "You have unsaved changes in Server Settings.\n\nSave and apply them before switching pages, or discard your changes?",
+                okLabel: "Save & Continue",
+                discardLabel: "Discard",
+                cancelLabel: "Cancel");
+
+            if (choice == 0)
+            {
+                return false;
+            }
+
+            if (choice == 1)
+            {
+                bool saved = await SaveServerSettingsAsync(showSavedDialog: false);
+                if (!saved)
+                {
+                    return false;
+                }
+            }
+            else if (choice == 2)
+            {
+                PopulateSettingsControls(_config.Server);
+            }
+        }
+
+        ShowPage(activePage, activeBtn);
+        return true;
+    }
+
     private void ShowPage(UIElement activePage, Wpf.Controls.Button activeBtn)
     {
         if (ReferenceEquals(_currentPage, activePage)) return;
@@ -633,6 +947,7 @@ public partial class MainWindow : Window
         PageShares.Visibility = Visibility.Collapsed;
         PageUsers.Visibility = Visibility.Collapsed;
         PageGroups.Visibility = Visibility.Collapsed;
+        PageFtp.Visibility = Visibility.Collapsed;
         PageSettings.Visibility = Visibility.Collapsed;
         PageLogs.Visibility = Visibility.Collapsed;
         PageAbout.Visibility = Visibility.Collapsed;
@@ -647,7 +962,7 @@ public partial class MainWindow : Window
         };
         activePage.BeginAnimation(OpacityProperty, fade);
 
-        foreach (var btn in new[] { NavDashboardBtn, NavSessionsBtn, NavOpenFilesBtn, NavSharesBtn, NavUsersBtn, NavGroupsBtn, NavSettingsBtn, NavLogsBtn, NavAboutBtn })
+        foreach (var btn in new[] { NavDashboardBtn, NavSessionsBtn, NavOpenFilesBtn, NavSharesBtn, NavUsersBtn, NavGroupsBtn, NavFtpBtn, NavSettingsBtn, NavLogsBtn, NavAboutBtn })
         {
             btn.Tag = null;
         }
@@ -655,59 +970,68 @@ public partial class MainWindow : Window
         activeBtn.Tag = "Active";
     }
 
-    private void NavDashboardBtn_Click(object sender, RoutedEventArgs e) => ShowPage(PageDashboard, NavDashboardBtn);
+    private async void NavDashboardBtn_Click(object sender, RoutedEventArgs e) => await NavigateToPageAsync(PageDashboard, NavDashboardBtn);
     private async void NavSessionsBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageSessions, NavSessionsBtn);
+        if (!await NavigateToPageAsync(PageSessions, NavSessionsBtn)) return;
         await RefreshStatusAsync();
     }
     private async void NavOpenFilesBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageOpenFiles, NavOpenFilesBtn);
+        if (!await NavigateToPageAsync(PageOpenFiles, NavOpenFilesBtn)) return;
         await RefreshStatusAsync();
     }
     private async void NavSharesBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageShares, NavSharesBtn);
+        if (!await NavigateToPageAsync(PageShares, NavSharesBtn)) return;
         if (!_configLoaded) await LoadConfigAsync();
         else CollectionViewSource.GetDefaultView(_shares)?.Refresh();
+        UpdateEmptyStates();
     }
     private async void NavUsersBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageUsers, NavUsersBtn);
+        if (!await NavigateToPageAsync(PageUsers, NavUsersBtn)) return;
         if (!_configLoaded) await LoadConfigAsync();
     }
     private async void NavGroupsBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageGroups, NavGroupsBtn);
+        if (!await NavigateToPageAsync(PageGroups, NavGroupsBtn)) return;
         if (!_configLoaded) await LoadConfigAsync();
         else CollectionViewSource.GetDefaultView(_groups)?.Refresh();
+        UpdateEmptyStates();
+    }
+    private async void NavFtpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await NavigateToPageAsync(PageFtp, NavFtpBtn)) return;
+        if (!_configLoaded) await LoadConfigAsync();
+        PopulateFtpUserOptions();
+        RefreshFtpPageUi();
     }
     private async void NavSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageSettings, NavSettingsBtn);
+        if (!await NavigateToPageAsync(PageSettings, NavSettingsBtn)) return;
         if (!_configLoaded) await LoadConfigAsync();
     }
     private async void NavLogsBtn_Click(object sender, RoutedEventArgs e)
     {
-        ShowPage(PageLogs, NavLogsBtn);
+        if (!await NavigateToPageAsync(PageLogs, NavLogsBtn)) return;
         await RefreshLogsAsync();
     }
-    private void NavAboutBtn_Click(object sender, RoutedEventArgs e)
+    private async void NavAboutBtn_Click(object sender, RoutedEventArgs e)
     {
         UpdateAboutEnvironmentSummary(_lastStatus);
-        ShowPage(PageAbout, NavAboutBtn);
+        await NavigateToPageAsync(PageAbout, NavAboutBtn);
     }
 
-    private void SidebarStatus_Click(object sender, MouseButtonEventArgs e) => ShowPage(PageSettings, NavSettingsBtn);
+    private async void SidebarStatus_Click(object sender, MouseButtonEventArgs e) => await NavigateToPageAsync(PageSettings, NavSettingsBtn);
     private async void KpiSessions_Click(object sender, MouseButtonEventArgs e)
     {
-        ShowPage(PageSessions, NavSessionsBtn);
+        if (!await NavigateToPageAsync(PageSessions, NavSessionsBtn)) return;
         await RefreshStatusAsync();
     }
-    private void KpiShares_Click(object sender, MouseButtonEventArgs e) => ShowPage(PageShares, NavSharesBtn);
-    private void KpiUsers_Click(object sender, MouseButtonEventArgs e) => ShowPage(PageUsers, NavUsersBtn);
-    private void KpiPort445_Click(object sender, MouseButtonEventArgs e) => ShowPage(PageSettings, NavSettingsBtn);
+    private async void KpiShares_Click(object sender, MouseButtonEventArgs e) => await NavigateToPageAsync(PageShares, NavSharesBtn);
+    private async void KpiUsers_Click(object sender, MouseButtonEventArgs e) => await NavigateToPageAsync(PageUsers, NavUsersBtn);
+    private async void KpiPort445_Click(object sender, MouseButtonEventArgs e) => await NavigateToPageAsync(PageSettings, NavSettingsBtn);
 
     // --- IPC Data ---
     private async Task LoadConfigAsync()
@@ -736,10 +1060,13 @@ public partial class MainWindow : Window
             CollectionViewSource.GetDefaultView(_shares)?.Refresh();
             CollectionViewSource.GetDefaultView(_users)?.Refresh();
             CollectionViewSource.GetDefaultView(_groups)?.Refresh();
+            ApplyUserLastAccessTimestamps(_lastStatus?.UserLastAccessUtc);
 
             PopulateSettingsControls(_config.Server);
             PopulateDashboardShares();
+            PopulateFtpUserOptions();
             UpdateQuickAccessText();
+            UpdateEmptyStates();
             _configLoaded = true;
         }
         finally
@@ -748,38 +1075,201 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PopulateSettingsControls(ServerSettings s)
+    private void PopulateAutoUpdateTimeOptions()
     {
-        BindAddressCombo.SelectedValue = s.BindAddress;
-        if (BindAddressCombo.SelectedIndex < 0 && BindAddressCombo.Items.Count > 0)
+        if (SettingAutoUpdateHourCombo is null || SettingAutoUpdateMinuteCombo is null) return;
+
+        SettingAutoUpdateHourCombo.SelectedValuePath = "Tag";
+        SettingAutoUpdateMinuteCombo.SelectedValuePath = "Tag";
+
+        SettingAutoUpdateHourCombo.Items.Clear();
+        for (int h = 0; h < 24; h++)
         {
-            BindAddressCombo.SelectedIndex = 0;
+            SettingAutoUpdateHourCombo.Items.Add(new System.Windows.Controls.ComboBoxItem
+            {
+                Content = h.ToString("00", CultureInfo.InvariantCulture),
+                Tag = h.ToString(CultureInfo.InvariantCulture)
+            });
         }
 
-        SettingSmb3Check.IsChecked = s.EnableSmb3;
-        SettingSmb2Check.IsChecked = s.EnableSmb2;
-        SettingSmb1Check.IsChecked = s.EnableSmb1;
-        SettingAutoFreePortCheck.IsChecked = s.AutoFreePort445;
+        SettingAutoUpdateMinuteCombo.Items.Clear();
+        for (int m = 0; m < 60; m++)
+        {
+            SettingAutoUpdateMinuteCombo.Items.Add(new System.Windows.Controls.ComboBoxItem
+            {
+                Content = m.ToString("00", CultureInfo.InvariantCulture),
+                Tag = m.ToString(CultureInfo.InvariantCulture)
+            });
+        }
+    }
 
-        SettingIdleTimeoutCombo.SelectedValue = s.IdleTimeoutMinutes.ToString();
-        if (SettingIdleTimeoutCombo.SelectedIndex < 0) SettingIdleTimeoutCombo.SelectedIndex = 0;
+    private void PopulateSettingsControls(ServerSettings s)
+    {
+        _isSuppressingSettingsDirty = true;
+        try
+        {
+            BindAddressCombo.SelectedValue = s.BindAddress;
+            if (BindAddressCombo.SelectedIndex < 0 && BindAddressCombo.Items.Count > 0)
+            {
+                BindAddressCombo.SelectedIndex = 0;
+            }
 
-        SelectDoubleComboItem(SettingMaxReadCombo, s.MaxReadMbPerSec);
-        SelectDoubleComboItem(SettingMaxWriteCombo, s.MaxWriteMbPerSec);
+            EnableFtpServerCheck.IsChecked = s.EnableFtpServer;
+            FtpPortBox.Text = (s.FtpPort is >= 1 and <= 65535 ? s.FtpPort : 21).ToString();
+            FtpPassiveStartBox.Text = (s.FtpPassivePortStart is >= 1024 and <= 65535 ? s.FtpPassivePortStart : 50000).ToString();
+            FtpPassiveEndBox.Text = (s.FtpPassivePortEnd >= s.FtpPassivePortStart ? s.FtpPassivePortEnd : 50100).ToString();
+            RequireFtpsCheck.IsChecked = s.RequireFtps;
 
-        SettingMinFreeDiskCombo.SelectedValue = s.MinFreeDiskGb.ToString();
-        if (SettingMinFreeDiskCombo.SelectedIndex < 0) SettingMinFreeDiskCombo.SelectedIndex = 0;
+            SettingSmb3Check.IsChecked = s.EnableSmb3;
+            SettingSmb2Check.IsChecked = s.EnableSmb2;
+            SettingSmb1Check.IsChecked = s.EnableSmb1;
+            SettingAutoFreePortCheck.IsChecked = s.AutoFreePort445;
 
-        EnableAutoBanCheck.IsChecked = s.EnableAutoBan;
-        AutoBanMaxAttemptsCombo.SelectedValue = s.AutoBanMaxAttempts.ToString();
-        if (AutoBanMaxAttemptsCombo.SelectedIndex < 0) AutoBanMaxAttemptsCombo.SelectedIndex = 1;
-        AutoBanDurationCombo.SelectedValue = s.AutoBanDurationMinutes.ToString();
-        if (AutoBanDurationCombo.SelectedIndex < 0) AutoBanDurationCombo.SelectedIndex = 1;
+            SettingIdleTimeoutCombo.SelectedValue = s.IdleTimeoutMinutes.ToString();
+            if (SettingIdleTimeoutCombo.SelectedIndex < 0) SettingIdleTimeoutCombo.SelectedIndex = 0;
 
-        EnableIpFilterCheck.IsChecked = s.EnableIpFilter;
-        AllowedIpRulesBox.Text = string.Join(Environment.NewLine, s.AllowedIpRules ?? new List<string>());
-        BlockedIpRulesBox.Text = string.Join(Environment.NewLine, s.BlockedIpRules ?? new List<string>());
-        SettingStartWithWindowsCheck.IsChecked = IsWindowsStartupEnabled();
+            SelectDoubleComboItem(SettingMaxReadCombo, s.MaxReadMbPerSec);
+            SelectDoubleComboItem(SettingMaxWriteCombo, s.MaxWriteMbPerSec);
+
+            SettingMinFreeDiskCombo.SelectedValue = s.MinFreeDiskGb.ToString();
+            if (SettingMinFreeDiskCombo.SelectedIndex < 0) SettingMinFreeDiskCombo.SelectedIndex = 0;
+
+            EnableAutoBanCheck.IsChecked = s.EnableAutoBan;
+            AutoBanMaxAttemptsCombo.SelectedValue = s.AutoBanMaxAttempts.ToString();
+            if (AutoBanMaxAttemptsCombo.SelectedIndex < 0) AutoBanMaxAttemptsCombo.SelectedIndex = 1;
+            AutoBanDurationCombo.SelectedValue = s.AutoBanDurationMinutes.ToString();
+            if (AutoBanDurationCombo.SelectedIndex < 0) AutoBanDurationCombo.SelectedIndex = 1;
+
+            EnableIpFilterCheck.IsChecked = s.EnableIpFilter;
+            AllowedIpRulesBox.Text = string.Join(Environment.NewLine, s.AllowedIpRules ?? new List<string>());
+            BlockedIpRulesBox.Text = string.Join(Environment.NewLine, s.BlockedIpRules ?? new List<string>());
+            SettingStartWithWindowsCheck.IsChecked = IsWindowsStartupEnabled();
+
+            SettingAutoUpdateCheck.IsChecked = s.EnableSilentAutoUpdate;
+            SettingAutoUpdateHourCombo.SelectedValue = Math.Clamp(s.AutoUpdateHour, 0, 23).ToString(CultureInfo.InvariantCulture);
+            if (SettingAutoUpdateHourCombo.SelectedIndex < 0 && SettingAutoUpdateHourCombo.Items.Count > 3)
+                SettingAutoUpdateHourCombo.SelectedIndex = 3;
+            SettingAutoUpdateMinuteCombo.SelectedValue = Math.Clamp(s.AutoUpdateMinute, 0, 59).ToString(CultureInfo.InvariantCulture);
+            if (SettingAutoUpdateMinuteCombo.SelectedIndex < 0 && SettingAutoUpdateMinuteCombo.Items.Count > 0)
+                SettingAutoUpdateMinuteCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _isSuppressingSettingsDirty = false;
+        }
+
+        SetSettingsDirty(false);
+        UpdateFtpHintUi();
+    }
+
+    private void AttachSettingsDirtyListeners()
+    {
+        void EvaluateDirty(object? _, EventArgs __)
+        {
+            if (!_isSuppressingSettingsDirty)
+            {
+                SetSettingsDirty(ComputeSettingsAreDirty());
+            }
+        }
+
+        void EvaluateDirtySelection(object? _, System.Windows.Controls.SelectionChangedEventArgs __) =>
+            EvaluateDirty(null, EventArgs.Empty);
+
+        foreach (var cb in new[]
+        {
+            SettingSmb3Check, SettingSmb2Check, SettingSmb1Check,
+            SettingAutoFreePortCheck, SettingStartWithWindowsCheck,
+            SettingAutoUpdateCheck,
+            EnableIpFilterCheck, EnableAutoBanCheck, EnableFtpServerCheck, RequireFtpsCheck
+        })
+        {
+            cb.Checked += EvaluateDirty;
+            cb.Unchecked += EvaluateDirty;
+        }
+
+        foreach (var combo in new[]
+        {
+            BindAddressCombo, SettingIdleTimeoutCombo, SettingMaxReadCombo,
+            SettingMaxWriteCombo, SettingMinFreeDiskCombo,
+            AutoBanMaxAttemptsCombo, AutoBanDurationCombo,
+            SettingAutoUpdateHourCombo, SettingAutoUpdateMinuteCombo
+        })
+        {
+            combo.SelectionChanged += EvaluateDirtySelection;
+        }
+
+        foreach (var box in new[]
+        {
+            AllowedIpRulesBox, BlockedIpRulesBox,
+            FtpPortBox, FtpPassiveStartBox, FtpPassiveEndBox
+        })
+        {
+            box.TextChanged += (_, _) =>
+            {
+                if (!_isSuppressingSettingsDirty)
+                {
+                    SetSettingsDirty(ComputeSettingsAreDirty());
+                    UpdateFtpHintUi();
+                }
+            };
+        }
+    }
+
+    public bool ComputeSettingsAreDirty()
+    {
+        var s = _config.Server;
+        string savedBind = string.IsNullOrWhiteSpace(s.BindAddress) ? "0.0.0.0" : s.BindAddress.Trim();
+        string currentBind = BindAddressCombo.SelectedValue?.ToString() ?? "0.0.0.0";
+        if (!string.Equals(currentBind, savedBind, StringComparison.OrdinalIgnoreCase)) return true;
+
+        int savedFtpPort = s.FtpPort is >= 1 and <= 65535 ? s.FtpPort : 21;
+        int savedPasvStart = s.FtpPassivePortStart is >= 1024 and <= 65535 ? s.FtpPassivePortStart : 50000;
+        int savedPasvEnd = s.FtpPassivePortEnd >= savedPasvStart ? s.FtpPassivePortEnd : 50100;
+
+        if ((EnableFtpServerCheck.IsChecked == true) != s.EnableFtpServer) return true;
+        if ((RequireFtpsCheck.IsChecked == true) != s.RequireFtps) return true;
+        if (!string.Equals(FtpPortBox.Text.Trim(), savedFtpPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) return true;
+        if (!string.Equals(FtpPassiveStartBox.Text.Trim(), savedPasvStart.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) return true;
+        if (!string.Equals(FtpPassiveEndBox.Text.Trim(), savedPasvEnd.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) return true;
+
+        if ((SettingSmb3Check.IsChecked == true) != s.EnableSmb3) return true;
+        if ((SettingSmb2Check.IsChecked == true) != s.EnableSmb2) return true;
+        if ((SettingSmb1Check.IsChecked == true) != s.EnableSmb1) return true;
+        if ((SettingAutoFreePortCheck.IsChecked == true) != s.AutoFreePort445) return true;
+
+        if (ParseComboInt(SettingIdleTimeoutCombo, 0) != Math.Max(0, s.IdleTimeoutMinutes)) return true;
+        if (ParseComboInt(SettingMaxReadCombo, 0) != (int)Math.Round(Math.Max(0, s.MaxReadMbPerSec))) return true;
+        if (ParseComboInt(SettingMaxWriteCombo, 0) != (int)Math.Round(Math.Max(0, s.MaxWriteMbPerSec))) return true;
+        if (ParseComboInt(SettingMinFreeDiskCombo, 0) != Math.Max(0, s.MinFreeDiskGb)) return true;
+
+        if ((EnableAutoBanCheck.IsChecked == true) != s.EnableAutoBan) return true;
+        if (ParseComboInt(AutoBanMaxAttemptsCombo, 5) != s.AutoBanMaxAttempts) return true;
+        if (ParseComboInt(AutoBanDurationCombo, 15) != s.AutoBanDurationMinutes) return true;
+
+        if ((EnableIpFilterCheck.IsChecked == true) != s.EnableIpFilter) return true;
+
+        static string NormalizeMultiline(string raw) => (raw ?? string.Empty).Replace("\r\n", "\n");
+        string savedAllowed = string.Join("\n", s.AllowedIpRules ?? new List<string>());
+        string savedBlocked = string.Join("\n", s.BlockedIpRules ?? new List<string>());
+        if (!string.Equals(NormalizeMultiline(AllowedIpRulesBox.Text), savedAllowed, StringComparison.Ordinal)) return true;
+        if (!string.Equals(NormalizeMultiline(BlockedIpRulesBox.Text), savedBlocked, StringComparison.Ordinal)) return true;
+
+        if ((SettingStartWithWindowsCheck.IsChecked == true) != IsWindowsStartupEnabled()) return true;
+
+        if ((SettingAutoUpdateCheck.IsChecked == true) != s.EnableSilentAutoUpdate) return true;
+        if (ParseComboInt(SettingAutoUpdateHourCombo, 3) != Math.Clamp(s.AutoUpdateHour, 0, 23)) return true;
+        if (ParseComboInt(SettingAutoUpdateMinuteCombo, 0) != Math.Clamp(s.AutoUpdateMinute, 0, 59)) return true;
+
+        return false;
+    }
+
+    private void SetSettingsDirty(bool dirty)
+    {
+        _hasUnsavedSettings = dirty;
+        if (SettingsUnsavedBar is not null)
+        {
+            SettingsUnsavedBar.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private static void SelectDoubleComboItem(System.Windows.Controls.ComboBox combo, double value)
@@ -804,8 +1294,8 @@ public partial class MainWindow : Window
             AutoBanListSection.Visibility = Visibility.Collapsed;
             _autoBannedIps.Clear();
             _openFiles.Clear();
-            NavOpenFilesLabel.Text = "Open Files";
-            OpenFilesEmptyText.Visibility = Visibility.Visible;
+            NavOpenFilesLabel.Text = "User Activity";
+            OpenFilesEmptyPanel.Visibility = Visibility.Visible;
             SetupOverlay.Visibility = Visibility.Collapsed;
             ToolsPortDetailText.Text = msg;
             UseOpenSmbPortBtn.IsEnabled = false;
@@ -887,6 +1377,9 @@ public partial class MainWindow : Window
         SyncSessionsFlickerFree(status.ActiveSessions);
         SyncOpenFilesFlickerFree(status.ActiveSessions);
         SyncAutoBanUi(status.AutoBannedIps ?? new List<AutoBannedIpDto>());
+        ApplyUserLastAccessTimestamps(status.UserLastAccessUtc);
+        UpdateFtpStatusPill(status);
+        UpdateEmptyStates();
         RefreshOpenSessionDetailsOverlay();
         UpdateAboutEnvironmentSummary(status);
 
@@ -898,22 +1391,60 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ApplyUserLastAccessTimestamps(Dictionary<string, DateTimeOffset>? map)
+    {
+        if (map is null) return;
+        foreach (var user in _users)
+        {
+            user.LastAccessUtc = map.TryGetValue(user.Username, out var utc) ? utc : null;
+        }
+    }
+
+    private void UpdateFtpStatusPill(ServerStatusDto status)
+    {
+        if (FtpStatusPill is not null && FtpStatusPillText is not null)
+        {
+            if (status.IsFtpRunning)
+            {
+                FtpStatusPillText.Text = "Running";
+                FtpStatusPillText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#6EE7B7")!;
+                FtpStatusPill.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#064E3B")!;
+                FtpStatusPill.ToolTip = null;
+            }
+            else if (!string.IsNullOrWhiteSpace(status.FtpError))
+            {
+                FtpStatusPillText.Text = "Port Error";
+                FtpStatusPillText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#FCA5A5")!;
+                FtpStatusPill.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#7F1D1D")!;
+                FtpStatusPill.ToolTip = status.FtpError;
+            }
+            else
+            {
+                FtpStatusPillText.Text = "Off";
+                FtpStatusPillText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#94A3B8")!;
+                FtpStatusPill.Background = (SolidColorBrush)new BrushConverter().ConvertFromString("#0B1120")!;
+                FtpStatusPill.ToolTip = null;
+            }
+        }
+
+        UpdateFtpHintUi();
+    }
+
     private void UpdateAboutEnvironmentSummary(ServerStatusDto? status)
     {
         bool hasGlobalRuntime = GitHubUpdaterService.HasGlobalDotNet8DesktopRuntime();
-        AboutUpdateModePill.Text = hasGlobalRuntime ? "Slim Updates (3.2 MB)" : "Standalone Updates";
+        AboutUpdateModePill.Text = hasGlobalRuntime ? "Slim Updates" : "Standalone Updates";
 
-        var serviceState = status is null ? "Offline" : (status.IsRunning ? "Running (Port 445)" : "Stopped");
-        var dataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "OpenSMB");
+        var serviceState = status is null ? "Offline" : (status.IsRunning ? "Running" : "Stopped");
+        var ftpState = status is null ? "Unknown" : (status.IsFtpRunning ? "Running" : "Off");
 
         AboutSystemSummaryText.Text =
             $"Computer Name: {Environment.MachineName}\n" +
-            $"Service Status: {serviceState}\n" +
-            $"Shared Folders: {_shares.Count(s => s.IsEnabled)} active / {_shares.Count} total\n" +
-            $"User Accounts: {_users.Count(u => u.IsEnabled)} active / {_users.Count} total\n" +
-            $"Groups: {_groups.Count} team(s)\n" +
-            $"Global .NET 8 Runtime: {(hasGlobalRuntime ? "Detected (x64)" : "Bundled Mode")}\n" +
-            $"Data Folder: {dataPath}";
+            $"File Sharing: {serviceState}  •  FTP: {ftpState}\n" +
+            $"Shared Folders: {_shares.Count(s => s.IsEnabled)} active of {_shares.Count}\n" +
+            $"User Accounts: {_users.Count(u => u.IsEnabled)} active of {_users.Count}\n" +
+            $"Groups: {_groups.Count}\n" +
+            $"Runtime Mode: {(hasGlobalRuntime ? "Global .NET 8" : "Bundled Runtime")}";
     }
 
     private void SyncSessionsFlickerFree(List<ActiveSessionDto> latest)
@@ -961,6 +1492,8 @@ public partial class MainWindow : Window
                 SessionsGrid.SelectedItems.Add(match);
             }
         }
+
+        UpdateEmptyStates();
     }
 
     // --- Open Files live monitoring ---
@@ -972,30 +1505,36 @@ public partial class MainWindow : Window
         bool includeClosed = OpenFilesIncludeClosedCheck.IsChecked == true;
         var latest = BuildOpenFileRows(sessions, includeClosed);
 
-        int openCount = latest.Count(r => r.IsOpen);
-        NavOpenFilesLabel.Text = openCount > 0 ? $"Open Files ({openCount})" : "Open Files";
-        OpenFilesEmptyText.Visibility = latest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NavOpenFilesLabel.Text = "User Activity";
+        OpenFilesEmptyPanel.Visibility = latest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        // If every row key matches, update mutable fields in-place to avoid any grid reset/scroll jump
         if (_openFiles.Count == latest.Count)
         {
-            bool identical = true;
+            bool sameKeys = true;
             for (int i = 0; i < latest.Count; i++)
             {
-                var a = _openFiles[i];
-                var b = latest[i];
-                if (a.Key != b.Key ||
-                    a.Access != b.Access ||
-                    a.HandleCount != b.HandleCount ||
-                    a.IsOpen != b.IsOpen ||
-                    a.FirstOpenedUtc != b.FirstOpenedUtc ||
-                    a.LastAccessedUtc != b.LastAccessedUtc)
+                if (!string.Equals(_openFiles[i].Key, latest[i].Key, StringComparison.Ordinal))
                 {
-                    identical = false;
+                    sameKeys = false;
                     break;
                 }
             }
 
-            if (identical) return;
+            if (sameKeys)
+            {
+                for (int i = 0; i < latest.Count; i++)
+                {
+                    var current = _openFiles[i];
+                    var next = latest[i];
+                    current.Access = next.Access;
+                    current.HandleCount = next.HandleCount;
+                    current.IsOpen = next.IsOpen;
+                    current.FirstOpenedUtc = next.FirstOpenedUtc;
+                    current.LastAccessedUtc = next.LastAccessedUtc;
+                }
+                return;
+            }
         }
 
         var selectedKeys = OpenFilesGrid.SelectedItems
@@ -1003,10 +1542,23 @@ public partial class MainWindow : Window
             .Select(r => r.Key)
             .ToHashSet(StringComparer.Ordinal);
 
+        var existingByKey = _openFiles.ToDictionary(r => r.Key, StringComparer.Ordinal);
         _openFiles.Clear();
-        foreach (var row in latest)
+        foreach (var next in latest)
         {
-            _openFiles.Add(row);
+            if (existingByKey.TryGetValue(next.Key, out var reuse))
+            {
+                reuse.Access = next.Access;
+                reuse.HandleCount = next.HandleCount;
+                reuse.IsOpen = next.IsOpen;
+                reuse.FirstOpenedUtc = next.FirstOpenedUtc;
+                reuse.LastAccessedUtc = next.LastAccessedUtc;
+                _openFiles.Add(reuse);
+            }
+            else
+            {
+                _openFiles.Add(next);
+            }
         }
 
         if (selectedKeys.Count > 0)
@@ -1018,11 +1570,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private static List<OpenFileRow> BuildOpenFileRows(List<ActiveSessionDto> sessions, bool includeClosed)
+    public static List<OpenFileRow> BuildOpenFileRows(List<ActiveSessionDto> sessions, bool includeClosed)
     {
         var rows = new List<OpenFileRow>();
         foreach (var session in sessions)
         {
+            var openPaths = session.RecentFiles
+                .Where(e => e.IsOpen && !string.IsNullOrWhiteSpace(e.Path))
+                .Select(e => NormalizePathForTree(e.Path))
+                .Where(p => p.Length > 0)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var activeByPath = new Dictionary<string, OpenFileRow>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var entry in session.RecentFiles)
             {
                 if (!entry.IsOpen && !includeClosed)
@@ -1030,10 +1590,16 @@ public partial class MainWindow : Window
                     continue;
                 }
 
-                var (shareName, relativePath) = SplitSharePath(entry.Path);
-                rows.Add(new OpenFileRow
+                var normPath = NormalizePathForTree(entry.Path);
+                if (entry.IsOpen && HasStrictDescendantPath(normPath, openPaths))
                 {
-                    Key = $"{session.ClientEndPoint}|{entry.Path.ToUpperInvariant()}|{entry.Access.ToUpperInvariant()}",
+                    continue;
+                }
+
+                var (shareName, relativePath) = SplitSharePath(entry.Path);
+                var row = new OpenFileRow
+                {
+                    Key = $"{session.ClientEndPoint}|{normPath.ToUpperInvariant()}|{(entry.IsOpen ? "OPEN" : entry.Access.ToUpperInvariant())}",
                     Username = session.Username,
                     MachineName = session.MachineName,
                     ClientEndPoint = session.ClientEndPoint,
@@ -1045,8 +1611,33 @@ public partial class MainWindow : Window
                     IsOpen = entry.IsOpen,
                     FirstOpenedUtc = entry.FirstOpenedUtc,
                     LastAccessedUtc = entry.LastAccessedUtc
-                });
+                };
+
+                if (entry.IsOpen)
+                {
+                    if (activeByPath.TryGetValue(normPath, out var existing))
+                    {
+                        existing.HandleCount += row.HandleCount;
+                        if (string.Equals(row.Access, "Read/Write", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(row.Access, "Write", StringComparison.OrdinalIgnoreCase))
+                        {
+                            existing.Access = row.Access;
+                        }
+                        if (row.FirstOpenedUtc < existing.FirstOpenedUtc) existing.FirstOpenedUtc = row.FirstOpenedUtc;
+                        if (row.LastAccessedUtc > existing.LastAccessedUtc) existing.LastAccessedUtc = row.LastAccessedUtc;
+                    }
+                    else
+                    {
+                        activeByPath[normPath] = row;
+                    }
+                }
+                else
+                {
+                    rows.Add(row);
+                }
             }
+
+            rows.AddRange(activeByPath.Values);
         }
 
         return rows
@@ -1054,6 +1645,28 @@ public partial class MainWindow : Window
             .ThenBy(r => r.Username, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.DisplayPath, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    private static string NormalizePathForTree(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
+        var norm = rawPath.Trim().Replace('/', '\\').TrimEnd('\\');
+        return norm.StartsWith('\\') ? norm : "\\" + norm;
+    }
+
+    private static bool HasStrictDescendantPath(string normalizedAncestor, HashSet<string> allOpenPaths)
+    {
+        if (string.IsNullOrEmpty(normalizedAncestor)) return false;
+        foreach (var candidate in allOpenPaths)
+        {
+            if (candidate.Length > normalizedAncestor.Length &&
+                candidate.StartsWith(normalizedAncestor, StringComparison.OrdinalIgnoreCase) &&
+                candidate[normalizedAncestor.Length] == '\\')
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static (string ShareName, string RelativePath) SplitSharePath(string displayPath)
@@ -1241,9 +1854,7 @@ public partial class MainWindow : Window
 
     private async void DashCopyDriveCmdBtn_Click(object sender, RoutedEventArgs e)
     {
-        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
-            ? _selectedDashboardShare
-            : (_shares.FirstOrDefault(s => s.IsEnabled)?.Name ?? "<ShareName>");
+        var activeShare = GetActiveDashboardShare() ?? "<ShareName>";
         Wpf.Clipboard.SetText($@"net use Z: \\{_selectedHostAddress}\{activeShare} /user:{GetSampleUsername()} <password> /persistent:yes");
 
         DashCopyDriveCmdBtn.Content = "Copied!";
@@ -1253,9 +1864,7 @@ public partial class MainWindow : Window
 
     private async void CopyLanPathBtn_Click(object sender, RoutedEventArgs e)
     {
-        var activeShare = !string.IsNullOrWhiteSpace(_selectedDashboardShare)
-            ? _selectedDashboardShare
-            : _shares.FirstOrDefault(s => s.IsEnabled)?.Name;
+        var activeShare = GetActiveDashboardShare();
         Wpf.Clipboard.SetText(string.IsNullOrWhiteSpace(activeShare)
             ? $@"\\{_selectedHostAddress}"
             : $@"\\{_selectedHostAddress}\{activeShare}");
@@ -1265,9 +1874,91 @@ public partial class MainWindow : Window
         CopyLanPathBtn.Content = "Copy Path";
     }
 
+    private void OpenFilesGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!HasAncestor<System.Windows.Controls.DataGridRow>(e.OriginalSource as DependencyObject)) return;
+        CopyOpenFilePathBtn_Click(sender, e);
+    }
+
+    private async void FtpPageCopyUrlBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Wpf.Clipboard.SetText(FtpPageUrlBox.Text);
+
+        FtpPageCopyUrlBtn.Content = "Copied!";
+        await Task.Delay(1200);
+        FtpPageCopyUrlBtn.Content = "Copy Link";
+    }
+
+    private void FtpPageOpenExplorerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        int port = _lastStatus?.IsFtpRunning == true ? _lastStatus.FtpPort : GetConfiguredFtpPortFromUi();
+        var explorerUrl = BuildFtpUrl(_selectedFtpHostAddress, port, useFtps: false, username: _selectedFtpUsername);
+        OpenExternalUrl(explorerUrl);
+    }
+
+    private async void FtpPageCopyHostBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Wpf.Clipboard.SetText(FtpPageHostText.Text);
+        FtpPageCopyHostBtn.Content = "Copied!";
+        await Task.Delay(1200);
+        FtpPageCopyHostBtn.Content = "Copy";
+    }
+
+    private async void FtpPageTestBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (FtpPageTestBtn is null || FtpPageTestResultText is null) return;
+        FtpPageTestBtn.IsEnabled = false;
+        FtpPageTestBtn.Content = "Testing...";
+        FtpPageTestResultText.Visibility = Visibility.Visible;
+        FtpPageTestResultText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#93C5FD")!;
+        FtpPageTestResultText.Text = "Checking TCP connection and FTPS handshake...";
+
+        try
+        {
+            int port = _lastStatus?.IsFtpRunning == true ? _lastStatus.FtpPort : GetConfiguredFtpPortFromUi();
+            var targetHost = string.IsNullOrWhiteSpace(_selectedFtpHostAddress) ||
+                             !IPAddress.TryParse(_selectedFtpHostAddress, out _)
+                ? "127.0.0.1"
+                : _selectedFtpHostAddress;
+
+            using var tcp = new TcpClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            await tcp.ConnectAsync(targetHost, port, cts.Token);
+            await using var stream = tcp.GetStream();
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true) { NewLine = "\r\n", AutoFlush = true };
+
+            var banner = await reader.ReadLineAsync(cts.Token) ?? string.Empty;
+            await writer.WriteLineAsync("AUTH TLS");
+            var authResp = await reader.ReadLineAsync(cts.Token) ?? string.Empty;
+            bool tlsOk = false;
+            if (authResp.StartsWith("234", StringComparison.Ordinal))
+            {
+                using var ssl = new SslStream(stream, leaveInnerStreamOpen: true, (_, _, _, _) => true);
+                await ssl.AuthenticateAsClientAsync(targetHost);
+                tlsOk = ssl.IsEncrypted;
+            }
+
+            FtpPageTestResultText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#6EE7B7")!;
+            FtpPageTestResultText.Text = tlsOk
+                ? $"OK: {targetHost}:{port} reachable ({banner.Trim()}) • FTPS TLS verified."
+                : $"OK: {targetHost}:{port} reachable ({banner.Trim()}).";
+        }
+        catch (Exception ex)
+        {
+            FtpPageTestResultText.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString("#FCA5A5")!;
+            FtpPageTestResultText.Text = $"Connection test failed: {ex.Message}";
+        }
+        finally
+        {
+            FtpPageTestBtn.IsEnabled = true;
+            FtpPageTestBtn.Content = "Test Connection";
+        }
+    }
+
     private void SessionsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (!IsInsideDataGridRow(e.OriginalSource as DependencyObject)) return;
+        if (!HasAncestor<System.Windows.Controls.DataGridRow>(e.OriginalSource as DependencyObject)) return;
         if (SessionsGrid.SelectedItem is ActiveSessionDto session)
         {
             OpenSessionDetails(session);
@@ -1282,11 +1973,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private static bool IsInsideDataGridRow(DependencyObject? current)
+    private static bool HasAncestor<T>(DependencyObject? current) where T : DependencyObject
     {
         while (current is not null)
         {
-            if (current is System.Windows.Controls.DataGridRow) return true;
+            if (current is T) return true;
             current = current is Visual or System.Windows.Media.Media3D.Visual3D
                 ? VisualTreeHelper.GetParent(current)
                 : LogicalTreeHelper.GetParent(current);
@@ -1672,18 +2363,143 @@ public partial class MainWindow : Window
         await RefreshStatusAsync();
     }
 
-    // --- Shares (In-Window Overlay Modal) ---
+    // --- Shares (In-Window Overlay Modal + Drag & Drop) ---
     private void BrowseFolderBtn_Click(object sender, RoutedEventArgs e)
     {
         if (TryBrowseFolder(NewSharePathBox.Text.Trim(), out var chosen))
         {
-            NewSharePathBox.Text = chosen;
-            var folderName = Path.GetFileName(chosen.TrimEnd('\\'));
-            if (!string.IsNullOrWhiteSpace(folderName))
-            {
-                NewShareNameBox.Text = folderName.Replace(" ", "_");
-            }
+            ApplyQuickShareFolder(chosen);
         }
+    }
+
+    private const int WmDropFiles = 0x0233;
+    private const int WmCopyGlobalData = 0x0049;
+    private const int WmCopyData = 0x004A;
+    private const uint MsgfltAllow = 1;
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, [Out] char[]? lpszFile, uint cch);
+
+    [DllImport("shell32.dll")]
+    private static extern void DragFinish(IntPtr hDrop);
+
+    [DllImport("shell32.dll")]
+    private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint message, uint action, IntPtr pChangeFilterStruct);
+
+    [DllImport("ole32.dll")]
+    private static extern int RevokeDragDrop(IntPtr hwnd);
+
+    private void AttachHwndFileDropHook()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        HwndSource.FromHwnd(hwnd)?.AddHook(WndProcHook);
+        ConfigureUiPiFileDrop();
+    }
+
+    private void ConfigureUiPiFileDrop()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            // Allow WM_DROPFILES across UIPI when Explorer (Medium IL) drags onto elevated OpenSMB.UI (High IL).
+            ChangeWindowMessageFilterEx(hwnd, WmDropFiles, MsgfltAllow, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(hwnd, WmCopyGlobalData, MsgfltAllow, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(hwnd, WmCopyData, MsgfltAllow, IntPtr.Zero);
+
+            // Revoke WPF's OLE drop target (TextBoxBase defaults AllowDrop=true), which otherwise blocks WM_DROPFILES from Medium IL.
+            RevokeDragDrop(hwnd);
+            DragAcceptFiles(hwnd, true);
+        }
+        catch
+        {
+            // Best effort if running in restricted test environments
+        }
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmDropFiles)
+        {
+            try
+            {
+                uint count = DragQueryFileW(wParam, 0xFFFFFFFF, null, 0);
+                var paths = new List<string>((int)count);
+                for (uint i = 0; i < count; i++)
+                {
+                    uint len = DragQueryFileW(wParam, i, null, 0);
+                    if (len == 0) continue;
+                    var buffer = new char[len + 1];
+                    if (DragQueryFileW(wParam, i, buffer, (uint)buffer.Length) > 0)
+                    {
+                        paths.Add(new string(buffer, 0, (int)len));
+                    }
+                }
+
+                var folder = ExtractFirstDroppedDirectory(paths);
+                if (!string.IsNullOrEmpty(folder) && ReferenceEquals(_currentPage, PageShares) && !HasBlockingOverlayOpen())
+                {
+                    Dispatcher.BeginInvoke(() => ApplyQuickShareFolder(folder));
+                }
+            }
+            finally
+            {
+                DragFinish(wParam);
+            }
+
+            handled = true;
+            return new IntPtr(1);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public static string? ExtractFirstDroppedDirectory(IEnumerable<string>? paths)
+    {
+        if (paths is null) return null;
+        foreach (var raw in paths)
+        {
+            var trimmed = raw?.Trim();
+            if (string.IsNullOrEmpty(trimmed)) continue;
+            if (Directory.Exists(trimmed)) return trimmed;
+        }
+        return null;
+    }
+
+    private void ApplyQuickShareFolder(string folderPath)
+    {
+        NewSharePathBox.Text = folderPath;
+        var suggested = SuggestShareName(folderPath);
+        if (!string.IsNullOrWhiteSpace(suggested))
+        {
+            NewShareNameBox.Text = suggested;
+        }
+        NewShareNameBox.Focus();
+        NewShareNameBox.SelectAll();
+    }
+
+    public static string SuggestShareName(string folderPath)
+    {
+        var trimmed = (folderPath ?? string.Empty).Trim().TrimEnd('\\', '/');
+        if (trimmed.Length == 2 && trimmed[1] == ':')
+        {
+            return $"Drive_{char.ToUpperInvariant(trimmed[0])}";
+        }
+
+        var name = Path.GetFileName(trimmed);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        var clean = new string(name.Select(ch => InvalidShareChars.Contains(ch) ? '_' : ch).ToArray()).Replace(' ', '_');
+        return clean;
     }
 
     private static bool TryBrowseFolder(string currentPath, out string selectedPath)
@@ -1949,6 +2765,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Preserve DataGridColumnHeader right-clicks for the header-only "Reset Column Widths" menu
+        if (HasAncestor<System.Windows.Controls.Primitives.DataGridColumnHeader>(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
         var current = e.OriginalSource as DependencyObject;
         while (current is not null && current is not System.Windows.Controls.DataGridRow)
         {
@@ -1986,8 +2808,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DataGrid_ContextMenuOpening(object sender, System.Windows.Controls.ContextMenuEventArgs e)
+    public void DataGrid_ContextMenuOpening(object sender, System.Windows.Controls.ContextMenuEventArgs e)
     {
+        // Never suppress DataGridColumnHeader's own ContextMenu ("Reset Column Widths") even when rows are empty
+        if (HasAncestor<System.Windows.Controls.Primitives.DataGridColumnHeader>(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
         if (sender is System.Windows.Controls.DataGrid grid && grid.SelectedItem is null)
         {
             e.Handled = true;
@@ -2607,8 +3435,14 @@ public partial class MainWindow : Window
         await AutoSaveAndApplyAsync();
     }
 
-    // --- Server Settings, Port 445 & Encrypted Backup ---
-    private async void ApplySettingsBtn_Click(object sender, RoutedEventArgs e)
+    // --- Server Settings, FTP Server, Port 445 & Encrypted Backup ---
+    private async void ApplySettingsBtn_Click(object sender, RoutedEventArgs e) =>
+        await SaveServerSettingsAsync(showSavedDialog: true);
+
+    private void DiscardSettingsBtn_Click(object sender, RoutedEventArgs e) =>
+        PopulateSettingsControls(_config.Server);
+
+    private async Task<bool> SaveServerSettingsAsync(bool showSavedDialog)
     {
         bool smb1 = SettingSmb1Check.IsChecked == true;
         bool smb2 = SettingSmb2Check.IsChecked == true;
@@ -2616,7 +3450,26 @@ public partial class MainWindow : Window
         if (!smb1 && !smb2 && !smb3)
         {
             await ShowInfoAsync("Validation", "Keep at least one compatibility option enabled (SMB 2 or SMB 3 recommended).");
-            return;
+            return false;
+        }
+
+        bool enableFtp = EnableFtpServerCheck.IsChecked == true;
+        if (!int.TryParse(FtpPortBox.Text.Trim(), out int ftpPort) || ftpPort < 1 || ftpPort > 65535)
+        {
+            await ShowInfoAsync("Invalid FTP Port", "Enter an FTP Port between 1 and 65535 (default: 21).");
+            return false;
+        }
+        if (enableFtp && ftpPort == ConfigStore.FixedSmbPort)
+        {
+            await ShowInfoAsync("Invalid FTP Port", "FTP Port cannot be 445 (reserved for SMB sharing). Use 21 or another free port.");
+            return false;
+        }
+
+        if (!int.TryParse(FtpPassiveStartBox.Text.Trim(), out int pasvStart) || pasvStart < 1024 || pasvStart > 65535 ||
+            !int.TryParse(FtpPassiveEndBox.Text.Trim(), out int pasvEnd) || pasvEnd < pasvStart || pasvEnd > 65535)
+        {
+            await ShowInfoAsync("Invalid FTP Passive Ports", "Passive port range must be valid ports between 1024 and 65535 with Start <= End (default: 50000 to 50100).");
+            return false;
         }
 
         var bindIp = BindAddressCombo.SelectedValue?.ToString() ?? "0.0.0.0";
@@ -2634,7 +3487,7 @@ public partial class MainWindow : Window
         if (invalidAllowed is not null)
         {
             await ShowInfoAsync("Invalid Allowed IP / Subnet", $"'{invalidAllowed}' in Allowed IPs is not a valid IP address or CIDR subnet (example: 192.168.1.0/24).");
-            return;
+            return false;
         }
 
         var parsedBlocked = ParseIpRules(BlockedIpRulesBox.Text);
@@ -2642,7 +3495,7 @@ public partial class MainWindow : Window
         if (invalidBlocked is not null)
         {
             await ShowInfoAsync("Invalid Blocked IP / Subnet", $"'{invalidBlocked}' in Blocked IPs is not a valid IP address or CIDR subnet (example: 192.168.1.50).");
-            return;
+            return false;
         }
 
         bool networkChanged =
@@ -2656,12 +3509,17 @@ public partial class MainWindow : Window
         {
             if (!await ShowConfirmAsync("Restart Sharing", $"Applying network, compatibility, or idle timeout changes will briefly restart sharing and disconnect {_sessions.Count} connected device(s).\n\nContinue?", "Continue"))
             {
-                return;
+                return false;
             }
         }
 
         _config.Server.BindAddress = bindIp;
         _config.Server.Port = ConfigStore.FixedSmbPort;
+        _config.Server.EnableFtpServer = enableFtp;
+        _config.Server.FtpPort = ftpPort;
+        _config.Server.FtpPassivePortStart = pasvStart;
+        _config.Server.FtpPassivePortEnd = pasvEnd;
+        _config.Server.RequireFtps = RequireFtpsCheck.IsChecked == true;
         _config.Server.EnableSmb1 = smb1;
         _config.Server.EnableSmb2 = smb2;
         _config.Server.EnableSmb3 = smb3;
@@ -2678,12 +3536,56 @@ public partial class MainWindow : Window
         _config.Server.BlockedIpRules = parsedBlocked;
         _config.Server.IpFilterMode = enableIpFilter ? IpFilterModes.Hybrid : IpFilterModes.Disabled;
         _config.Server.IpRules = new List<string>();
+        _config.Server.EnableSilentAutoUpdate = SettingAutoUpdateCheck.IsChecked == true;
+        _config.Server.AutoUpdateHour = Math.Clamp(ParseComboInt(SettingAutoUpdateHourCombo, 3), 0, 23);
+        _config.Server.AutoUpdateMinute = Math.Clamp(ParseComboInt(SettingAutoUpdateMinuteCombo, 0), 0, 59);
 
         SetWindowsStartupEnabled(SettingStartWithWindowsCheck.IsChecked == true);
 
         if (await AutoSaveAndApplyAsync())
         {
-            await ShowInfoAsync("Server Settings", "Server settings saved.");
+            SetSettingsDirty(false);
+            UpdateFtpHintUi();
+            await RefreshStatusAsync();
+            if (showSavedDialog)
+            {
+                _ = ShowSettingsSavedToastAsync("Settings saved");
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private async Task ShowSettingsSavedToastAsync(string message)
+    {
+        if (SettingsSavedToast is null || SettingsSavedToastText is null) return;
+
+        _settingsToastCts?.Cancel();
+        _settingsToastCts?.Dispose();
+        _settingsToastCts = new CancellationTokenSource();
+        var ct = _settingsToastCts.Token;
+
+        SettingsSavedToastText.Text = message;
+        SettingsSavedToast.Visibility = Visibility.Visible;
+        SettingsSavedToast.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)));
+
+        try
+        {
+            await Task.Delay(2400, ct);
+            var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(260));
+            fadeOut.Completed += (_, _) =>
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    SettingsSavedToast.Visibility = Visibility.Collapsed;
+                }
+            };
+            SettingsSavedToast.BeginAnimation(OpacityProperty, fadeOut);
+        }
+        catch (OperationCanceledException)
+        {
+            // Replaced by newer toast
         }
     }
 
@@ -2963,7 +3865,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(q)) return true;
         return user.Username.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                user.FullName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-               user.AuthTypeDisplay.Contains(q, StringComparison.OrdinalIgnoreCase);
+               user.AuthTypeDisplay.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+               user.StatusDisplay.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
     private bool FilterGroupItem(object obj)
@@ -2988,14 +3891,38 @@ public partial class MainWindow : Window
     private void OpenFilesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_openFiles)?.Refresh();
 
-    private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+    private void SharesSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
         CollectionViewSource.GetDefaultView(_shares)?.Refresh();
+        UpdateEmptyStates();
+    }
 
     private void UsersSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         CollectionViewSource.GetDefaultView(_users)?.Refresh();
 
-    private void GroupsSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+    private void GroupsSearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
         CollectionViewSource.GetDefaultView(_groups)?.Refresh();
+        UpdateEmptyStates();
+    }
+
+    private void UpdateEmptyStates()
+    {
+        if (SessionsEmptyPanel is not null)
+        {
+            SessionsEmptyPanel.Visibility = _sessions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (SharesEmptyPanel is not null)
+        {
+            bool anyShares = (CollectionViewSource.GetDefaultView(_shares)?.IsEmpty == false);
+            SharesEmptyPanel.Visibility = anyShares ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (GroupsEmptyPanel is not null)
+        {
+            bool anyGroups = (CollectionViewSource.GetDefaultView(_groups)?.IsEmpty == false);
+            GroupsEmptyPanel.Visibility = anyGroups ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
 
     private void LogsFilter_Changed(object sender, EventArgs e) => ApplyLogsFilter();
 
@@ -3123,6 +4050,8 @@ public partial class MainWindow : Window
                                                l.Contains("[Critical]", StringComparison.OrdinalIgnoreCase)),
             "ConnSec" => filtered.Where(l => l.Contains("Incoming SMB connection", StringComparison.OrdinalIgnoreCase) ||
                                              l.Contains("Disconnected client", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("[FTP]", StringComparison.OrdinalIgnoreCase) ||
+                                             l.Contains("FTP server", StringComparison.OrdinalIgnoreCase) ||
                                              l.Contains("Auth", StringComparison.OrdinalIgnoreCase) ||
                                              l.Contains("Logon", StringComparison.OrdinalIgnoreCase) ||
                                              l.Contains("[SECURITY]", StringComparison.OrdinalIgnoreCase) ||
@@ -3141,9 +4070,10 @@ public partial class MainWindow : Window
         }
 
         var resultText = string.Join(Environment.NewLine, filtered);
-        if (string.IsNullOrEmpty(resultText))
+        bool isEmpty = string.IsNullOrEmpty(resultText);
+        if (LogsEmptyPanel is not null)
         {
-            resultText = "(No matching activity log entries.)";
+            LogsEmptyPanel.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
         }
 
         if (string.Equals(_lastRenderedLogs, resultText, StringComparison.Ordinal))
@@ -3154,10 +4084,18 @@ public partial class MainWindow : Window
         bool nearBottom = LogsTextBox.VerticalOffset + LogsTextBox.ViewportHeight >= LogsTextBox.ExtentHeight - 24;
         _lastRenderedLogs = resultText;
         LogsTextBox.Text = resultText;
-        if (nearBottom)
+        if (!isEmpty && nearBottom)
         {
             LogsTextBox.ScrollToEnd();
         }
+    }
+
+    private void ResetLogFiltersBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (LogsSearchBox is not null) LogsSearchBox.Text = string.Empty;
+        if (LogsFilterCombo is not null) LogsFilterCombo.SelectedIndex = 0;
+        if (LogsTimeCombo is not null) LogsTimeCombo.SelectedIndex = 0;
+        ApplyLogsFilter();
     }
 
     private static string FormatBytes(long bytes)
@@ -3330,10 +4268,40 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private async Task CheckUpdateQuietlyAsync()
+    private async Task TickUpdateMonitorAsync()
+    {
+        if (_isAutoUpdating) return;
+
+        var nowLocal = DateTime.Now;
+        bool dueSilentSchedule =
+            _config.Server.EnableSilentAutoUpdate &&
+            nowLocal.Hour == Math.Clamp(_config.Server.AutoUpdateHour, 0, 23) &&
+            nowLocal.Minute == Math.Clamp(_config.Server.AutoUpdateMinute, 0, 59);
+
+        string scheduleKey = $"{nowLocal:yyyy-MM-dd-HH-mm}";
+        if (dueSilentSchedule && !string.Equals(_lastAutoInstallDateKey, scheduleKey, StringComparison.Ordinal))
+        {
+            _lastAutoInstallDateKey = scheduleKey;
+            await CheckUpdateQuietlyAsync(allowPopupWhenVisible: false);
+            if (_pendingUpdate is { IsUpdateAvailable: true } && !string.IsNullOrWhiteSpace(_pendingUpdate.InstallerUrl))
+            {
+                await RunInAppUpdateAsync(fromPopup: false, silentAuto: true);
+                return;
+            }
+        }
+
+        // Re-check GitHub every 15 minutes while OpenSMB is running so live updates notify without restarting
+        if (DateTimeOffset.UtcNow - _lastUpdateCheckUtc >= TimeSpan.FromMinutes(15))
+        {
+            await CheckUpdateQuietlyAsync(allowPopupWhenVisible: true);
+        }
+    }
+
+    private async Task CheckUpdateQuietlyAsync(bool allowPopupWhenVisible = true)
     {
         try
         {
+            _lastUpdateCheckUtc = DateTimeOffset.UtcNow;
             var result = await _updater.CheckForUpdateAsync(AppVersion);
             if (!result.IsUpdateAvailable) return;
 
@@ -3349,16 +4317,37 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (SetupOverlay.Visibility == Visibility.Visible)
+            if (string.Equals(_lastNotifiedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            ShowUpdateAvailablePopup(result);
+            _lastNotifiedUpdateVersion = result.LatestVersion;
+
+            if (!allowPopupWhenVisible || SetupOverlay.Visibility == Visibility.Visible)
+            {
+                return;
+            }
+
+            if (!IsVisible || WindowState == WindowState.Minimized)
+            {
+                _deferredPopupUpdate = result;
+                _trayIcon?.ShowBalloonTip(
+                    4500,
+                    $"OpenSMB {result.LatestVersion} Available",
+                    "A new OpenSMB update is ready. Click the tray icon to review or install.",
+                    WinForms.ToolTipIcon.Info);
+                return;
+            }
+
+            if (UpdateOverlay.Visibility != Visibility.Visible)
+            {
+                ShowUpdateAvailablePopup(result);
+            }
         }
         catch
         {
-            // Quiet startup check should never interrupt offline users
+            // Quiet check should never interrupt offline users
         }
     }
 
@@ -3449,13 +4438,14 @@ public partial class MainWindow : Window
         await RunInAppUpdateAsync(fromPopup: false);
     }
 
-    private async Task RunInAppUpdateAsync(bool fromPopup)
+    private async Task RunInAppUpdateAsync(bool fromPopup, bool silentAuto = false)
     {
-        if (_pendingUpdate is null || string.IsNullOrWhiteSpace(_pendingUpdate.InstallerUrl))
+        if (_isAutoUpdating || _pendingUpdate is null || string.IsNullOrWhiteSpace(_pendingUpdate.InstallerUrl))
         {
             return;
         }
 
+        _isAutoUpdating = true;
         CheckUpdateBtn.IsEnabled = false;
         InstallUpdateBtn.IsEnabled = false;
         UpdateNowBtn.IsEnabled = false;
@@ -3465,22 +4455,31 @@ public partial class MainWindow : Window
         var activeBar = fromPopup ? UpdatePopupProgressBar : UpdateProgressBar;
         var activeText = fromPopup ? UpdatePopupMessageText : UpdateStatusText;
 
-        activeBar.Visibility = Visibility.Visible;
-        activeBar.Value = 0;
-        activeText.Text = $"Downloading OpenSMB {_pendingUpdate.LatestVersion}...";
+        if (!silentAuto)
+        {
+            activeBar.Visibility = Visibility.Visible;
+            activeBar.Value = 0;
+            activeText.Text = $"Downloading OpenSMB {_pendingUpdate.LatestVersion}...";
+        }
 
         try
         {
             var progress = new Progress<double>(pct =>
             {
-                activeBar.Value = pct;
-                activeText.Text = $"Downloading OpenSMB {_pendingUpdate.LatestVersion}... {pct:0}%";
+                if (!silentAuto)
+                {
+                    activeBar.Value = pct;
+                    activeText.Text = $"Downloading OpenSMB {_pendingUpdate.LatestVersion}... {pct:0}%";
+                }
             });
 
             var installerPath = await _updater.DownloadAndVerifyInstallerAsync(_pendingUpdate, progress);
-            activeText.Text = "Verified! Launching installer...";
+            if (!silentAuto)
+            {
+                activeText.Text = "Verified! Launching installer...";
+            }
 
-            if (!fromPopup)
+            if (!fromPopup && !silentAuto)
             {
                 if (!await ShowConfirmAsync("Install Update", $"OpenSMB {_pendingUpdate.LatestVersion} is ready.\n\nClose OpenSMB and install now? Your settings, users, and shares will be preserved.", "Install"))
                 {
@@ -3490,7 +4489,7 @@ public partial class MainWindow : Window
 
             Process.Start(new ProcessStartInfo(installerPath)
             {
-                Arguments = "/SILENT /LAUNCH=1",
+                Arguments = silentAuto ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1" : "/SILENT /LAUNCH=1",
                 UseShellExecute = true
             });
 
@@ -3506,11 +4505,15 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            activeText.Text = $"Update failed: {ex.Message}";
-            await ShowInfoAsync("Update Error", $"Update failed: {ex.Message}");
+            if (!silentAuto)
+            {
+                activeText.Text = $"Update failed: {ex.Message}";
+                await ShowInfoAsync("Update Error", $"Update failed: {ex.Message}");
+            }
         }
         finally
         {
+            _isAutoUpdating = false;
             activeBar.Visibility = Visibility.Collapsed;
             CheckUpdateBtn.IsEnabled = true;
             InstallUpdateBtn.IsEnabled = true;
@@ -3577,8 +4580,20 @@ public partial class MainWindow : Window
             typeof(System.Windows.Controls.DataGridColumn));
         if (widthDescriptor is null) return;
 
-        foreach (var (_, grid) in GetManagedGrids())
+        var baseHeaderStyle = TryFindResource(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader)) as Style;
+
+        foreach (var (key, grid) in GetManagedGrids())
         {
+            var headerMenu = new System.Windows.Controls.ContextMenu();
+            var resetItem = new System.Windows.Controls.MenuItem { Header = "Reset Column Widths" };
+            string capturedKey = key;
+            resetItem.Click += (_, _) => ResetGridColumnsByKey(capturedKey);
+            headerMenu.Items.Add(resetItem);
+
+            var headerStyle = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader), baseHeaderStyle);
+            headerStyle.Setters.Add(new Setter(FrameworkElement.ContextMenuProperty, headerMenu));
+            grid.ColumnHeaderStyle = headerStyle;
+
             foreach (var col in grid.Columns)
             {
                 widthDescriptor.AddValueChanged(col, (_, _) => ScheduleUiLayoutSave());
@@ -3606,13 +4621,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ResetGridColumnsBtn_Click(object sender, RoutedEventArgs e)
+    private void ResetGridColumnsByKey(string gridKey)
     {
-        if (sender is not System.Windows.Controls.MenuItem item || item.Tag is not string gridKey)
-        {
-            return;
-        }
-
         var match = GetManagedGrids().FirstOrDefault(x => string.Equals(x.Key, gridKey, StringComparison.Ordinal));
         if (match.Grid is null || !_defaultGridWidths.TryGetValue(gridKey, out var defaults))
         {
@@ -3632,6 +4642,125 @@ public partial class MainWindow : Window
         {
             _layoutReady = true;
         }
+    }
+
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            if (TryCloseTopmostOverlay())
+            {
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            if (FocusActivePageSearchBox())
+            {
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key == Key.Delete && !HasBlockingOverlayOpen() && !IsTextInputFocused())
+        {
+            if (ReferenceEquals(_currentPage, PageShares) && SharesGrid.SelectedItem is ShareConfig)
+            {
+                RemoveShareBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (ReferenceEquals(_currentPage, PageUsers) && UsersGrid.SelectedItems.Count > 0)
+            {
+                RemoveSelectedUsersBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (ReferenceEquals(_currentPage, PageGroups) && GroupsGrid.SelectedItem is GroupConfig)
+            {
+                RemoveGroupBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+        }
+    }
+
+    private bool TryCloseTopmostOverlay()
+    {
+        if (FieldTipPopup.IsOpen)
+        {
+            FieldTipPopup.IsOpen = false;
+            return true;
+        }
+        if (AlertOverlay.Visibility == Visibility.Visible)
+        {
+            AlertCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (BackupPassphraseOverlay.Visibility == Visibility.Visible)
+        {
+            BackupPassphraseCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (UpdateOverlay.Visibility == Visibility.Visible)
+        {
+            UpdateLaterBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (SessionDetailsOverlay.Visibility == Visibility.Visible)
+        {
+            CloseSessionDetailsBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (ImportWindowsUsersOverlay.Visibility == Visibility.Visible)
+        {
+            ImportWinCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (GroupEditorOverlay.Visibility == Visibility.Visible)
+        {
+            ModalGroupCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (UserEditorOverlay.Visibility == Visibility.Visible)
+        {
+            ModalUserCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (ShareEditorOverlay.Visibility == Visibility.Visible)
+        {
+            ModalShareCancelBtn_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        return false;
+    }
+
+    private bool HasBlockingOverlayOpen() =>
+        AlertOverlay.Visibility == Visibility.Visible ||
+        BackupPassphraseOverlay.Visibility == Visibility.Visible ||
+        UpdateOverlay.Visibility == Visibility.Visible ||
+        SessionDetailsOverlay.Visibility == Visibility.Visible ||
+        ImportWindowsUsersOverlay.Visibility == Visibility.Visible ||
+        GroupEditorOverlay.Visibility == Visibility.Visible ||
+        UserEditorOverlay.Visibility == Visibility.Visible ||
+        ShareEditorOverlay.Visibility == Visibility.Visible ||
+        SetupOverlay.Visibility == Visibility.Visible;
+
+    private static bool IsTextInputFocused() =>
+        Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or System.Windows.Controls.PasswordBox;
+
+    private bool FocusActivePageSearchBox()
+    {
+        System.Windows.Controls.TextBox? target =
+            ReferenceEquals(_currentPage, PageOpenFiles) ? OpenFilesSearchBox :
+            ReferenceEquals(_currentPage, PageShares) ? SharesSearchBox :
+            ReferenceEquals(_currentPage, PageUsers) ? UsersSearchBox :
+            ReferenceEquals(_currentPage, PageGroups) ? GroupsSearchBox :
+            ReferenceEquals(_currentPage, PageLogs) ? LogsSearchBox : null;
+
+        if (target is null) return false;
+        target.Focus();
+        target.SelectAll();
+        return true;
     }
 
     private IEnumerable<(string Key, System.Windows.Controls.DataGrid Grid)> GetManagedGrids()

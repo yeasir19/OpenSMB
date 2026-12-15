@@ -33,10 +33,23 @@ public sealed class ServerSettings
     public bool EnableAutoBan { get; set; } = true;
     public int AutoBanMaxAttempts { get; set; } = 5;
     public int AutoBanDurationMinutes { get; set; } = 15;
+
+    // Optional FTP Server (Mobile, Cameras, Scanners & Legacy Devices; off by default)
+    public bool EnableFtpServer { get; set; } = false;
+    public int FtpPort { get; set; } = 21;
+    public int FtpPassivePortStart { get; set; } = 50000;
+    public int FtpPassivePortEnd { get; set; } = 50100;
+    public bool RequireFtps { get; set; } = false;
+    public bool EnableSilentAutoUpdate { get; set; } = false;
+    public int AutoUpdateHour { get; set; } = 3;
+    public int AutoUpdateMinute { get; set; } = 0;
 }
 
-public sealed class UserConfig
+public sealed class UserConfig : System.ComponentModel.INotifyPropertyChanged
 {
+    private bool _isEnabled = true;
+    private DateTimeOffset? _lastAccessUtc;
+
     public string Username { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
 
@@ -55,7 +68,43 @@ public sealed class UserConfig
 
     public bool HasPassword { get; set; }
     public bool UseWindowsAuth { get; set; }
-    public bool IsEnabled { get; set; } = true;
+
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set
+        {
+            if (_isEnabled != value)
+            {
+                _isEnabled = value;
+                OnPropertyChanged(nameof(IsEnabled));
+                OnPropertyChanged(nameof(StatusDisplay));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public DateTimeOffset? LastAccessUtc
+    {
+        get => _lastAccessUtc;
+        set
+        {
+            if (_lastAccessUtc != value)
+            {
+                _lastAccessUtc = value;
+                OnPropertyChanged(nameof(LastAccessUtc));
+                OnPropertyChanged(nameof(LastAccessDisplay));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string StatusDisplay => IsEnabled ? "Enabled" : "Disabled";
+
+    [JsonIgnore]
+    public string LastAccessDisplay => LastAccessUtc is null
+        ? "Never"
+        : LastAccessUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
     [JsonIgnore]
     public string AuthTypeDisplay => UseWindowsAuth ? "Windows Account" : "OpenSMB Account";
@@ -67,6 +116,11 @@ public sealed class UserConfig
 
     [JsonIgnore]
     public bool CanAuthenticate => IsEnabled && (UseWindowsAuth || HasPassword || !string.IsNullOrEmpty(Password));
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged(string propertyName) =>
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(propertyName));
 }
 
 /// <summary>

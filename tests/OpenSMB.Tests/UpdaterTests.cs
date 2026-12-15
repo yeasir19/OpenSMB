@@ -1,3 +1,5 @@
+using OpenSMB.Core.Models;
+using OpenSMB.UI;
 using OpenSMB.UI.Services;
 using Xunit;
 
@@ -171,5 +173,102 @@ public sealed class UpdaterTests
         thread.Join();
 
         Assert.Null(failure);
+    }
+
+    [Fact]
+    public void BuildFtpUrl_FormatsHostAndPort()
+    {
+        Assert.Equal("ftp://192.168.4.6",
+            OpenSMB.UI.MainWindow.BuildFtpUrl("192.168.4.6", 21));
+        Assert.Equal("ftp://192.168.4.6:2121",
+            OpenSMB.UI.MainWindow.BuildFtpUrl(" 192.168.4.6 ", 2121));
+        Assert.Equal("ftp://localhost",
+            OpenSMB.UI.MainWindow.BuildFtpUrl("   ", 21));
+        Assert.Equal("Media_Backup", OpenSMB.UI.MainWindow.SuggestShareName(@"D:\Shares\Media Backup"));
+        Assert.Equal("Drive_D", OpenSMB.UI.MainWindow.SuggestShareName(@"D:\"));
+    }
+
+    [Fact]
+    public void QrCodeGenerator_EncodesSmbUrl_WithValidStructureAndWpfImage()
+    {
+        var shortMatrix = QrCodeGenerator.Encode("ftp://192.168.4.6:2121");
+        int size = shortMatrix.GetLength(0);
+        Assert.Equal(size, shortMatrix.GetLength(1));
+        Assert.Equal(25, size); // 22 UTF-8 bytes fits Version 2 Level M (28 bytes max)
+
+        // Verify all 3 finder centers & corners are dark, dark module is set, and timing alternates
+        Assert.True(shortMatrix[3, 3]);
+        Assert.True(shortMatrix[3, size - 4]);
+        Assert.True(shortMatrix[size - 4, 3]);
+        Assert.True(shortMatrix[size - 8, 8]);
+        for (int i = 8; i <= size - 9; i++)
+        {
+            Assert.Equal(i % 2 == 0, shortMatrix[6, i]);
+            Assert.Equal(i % 2 == 0, shortMatrix[i, 6]);
+        }
+
+        // Verify Format Information Copy 1 and Copy 2 match bit-for-bit
+        bool[] copy1 =
+        {
+            shortMatrix[0, 8], shortMatrix[1, 8], shortMatrix[2, 8], shortMatrix[3, 8],
+            shortMatrix[4, 8], shortMatrix[5, 8], shortMatrix[7, 8], shortMatrix[8, 8],
+            shortMatrix[8, 7], shortMatrix[8, 5], shortMatrix[8, 4], shortMatrix[8, 3],
+            shortMatrix[8, 2], shortMatrix[8, 1], shortMatrix[8, 0]
+        };
+        bool[] copy2 =
+        {
+            shortMatrix[8, size - 1], shortMatrix[8, size - 2], shortMatrix[8, size - 3], shortMatrix[8, size - 4],
+            shortMatrix[8, size - 5], shortMatrix[8, size - 6], shortMatrix[8, size - 7], shortMatrix[8, size - 8],
+            shortMatrix[size - 7, 8], shortMatrix[size - 6, 8], shortMatrix[size - 5, 8], shortMatrix[size - 4, 8],
+            shortMatrix[size - 3, 8], shortMatrix[size - 2, 8], shortMatrix[size - 1, 8]
+        };
+        Assert.Equal(copy1, copy2);
+
+        // Multi-block QR (Version 5+) also encodes cleanly and renders frozen WPF DrawingImage
+        Exception? staEx = null;
+        System.Windows.Media.DrawingImage? image = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                image = QrCodeGenerator.CreateWpfImage("smb://192.168.100.123/My%20Very%20Long%20Media%20Share%20Folder");
+            }
+            catch (Exception ex)
+            {
+                staEx = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(staEx);
+        Assert.NotNull(image);
+        Assert.True(image!.IsFrozen);
+    }
+
+    [Fact]
+    public void BuildOpenFileRows_HidesAncestorRootPaths_AndKeepsIndependentOpenFolders()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = new ActiveSessionDto
+        {
+            ClientEndPoint = "192.168.1.50:54321",
+            Username = "alice",
+            MachineName = "ALICE-PC",
+            RecentFiles =
+            {
+                new SessionFileAccessDto { Path = @"\Media", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now },
+                new SessionFileAccessDto { Path = @"\Media\Movies", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now },
+                new SessionFileAccessDto { Path = @"\Media\Movies\2026", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now },
+                new SessionFileAccessDto { Path = @"\Media\Photos", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now },
+                new SessionFileAccessDto { Path = @"\Media2", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now }
+            }
+        };
+
+        var rows = MainWindow.BuildOpenFileRows(new List<ActiveSessionDto> { session }, includeClosed: false);
+        var paths = rows.Select(r => r.DisplayPath).OrderBy(p => p).ToList();
+
+        Assert.Equal(new[] { @"\Media\Movies\2026", @"\Media\Photos", @"\Media2" }, paths);
     }
 }

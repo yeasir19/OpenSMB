@@ -12,6 +12,7 @@ public sealed class Port445Manager
 {
     private const string LanmanServiceName = "LanmanServer";
     private const string FirewallRuleName = "OpenSMB Server (TCP-In 445)";
+    private const string FtpFirewallRuleName = "OpenSMB FTP Server (TCP-In)";
 
     public Port445StateDto InspectPort445(int port = 445)
     {
@@ -129,6 +130,37 @@ public sealed class Port445Manager
                 "netsh.exe",
                 $"advfirewall firewall add rule name=\"{FirewallRuleName}\" dir=in action=allow protocol=TCP localport={port} profile=private,domain"
             );
+        }
+    }
+
+    public void EnsureFtpFirewallRules(int ftpPort, int passiveStart, int passiveEnd)
+    {
+        try
+        {
+            RunProcess("netsh.exe", $"advfirewall firewall delete rule name=\"{FtpFirewallRuleName}\"");
+            string ports = passiveStart <= passiveEnd
+                ? $"{ftpPort},{passiveStart}-{passiveEnd}"
+                : ftpPort.ToString();
+            RunProcess(
+                "netsh.exe",
+                $"advfirewall firewall add rule name=\"{FtpFirewallRuleName}\" dir=in action=allow protocol=TCP localport={ports} profile=private,domain,public"
+            );
+        }
+        catch
+        {
+            // Best effort if running without elevation
+        }
+    }
+
+    public void RemoveFtpFirewallRules()
+    {
+        try
+        {
+            RunProcess("netsh.exe", $"advfirewall firewall delete rule name=\"{FtpFirewallRuleName}\"");
+        }
+        catch
+        {
+            // Best effort
         }
     }
 

@@ -347,4 +347,81 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.Equal(string.Empty, restored.Users[0].Password);
         Assert.False(restored.Users[0].HasPassword);
     }
+
+    [Fact]
+    public void UserAccessStore_PersistsTimestamps_AndPrunesDeletedUsers()
+    {
+        var storePath = Path.Combine(_tempDir, "user-access.json");
+        var store = new UserAccessStore(storePath);
+
+        var t1 = new DateTimeOffset(2026, 12, 15, 9, 10, 0, TimeSpan.Zero);
+        var t2 = new DateTimeOffset(2026, 12, 15, 9, 30, 0, TimeSpan.Zero);
+
+        store.RecordAccess("alice", t1);
+        store.RecordAccess("alice", t2);
+        store.RecordAccess("(Anonymous)", t2); // ignored
+        store.RecordAccess("olduser", t1);
+        store.Flush();
+
+        var reloaded = new UserAccessStore(storePath);
+        var snap = reloaded.GetSnapshot();
+        Assert.Equal(2, snap.Count);
+        Assert.Equal(t2, snap["ALICE"]);
+        Assert.False(snap.ContainsKey("(Anonymous)"));
+
+        reloaded.PruneUsers(new[] { "alice" });
+        var pruned = new UserAccessStore(storePath).GetSnapshot();
+        Assert.Single(pruned);
+        Assert.True(pruned.ContainsKey("alice"));
+        Assert.False(pruned.ContainsKey("olduser"));
+    }
+
+    [Fact]
+    public void ConfigStore_PersistsAndNormalizesFtpSettings()
+    {
+        var path = Path.Combine(_tempDir, "ftp-config.json");
+        var store = new ConfigStore(path);
+        var cfg = store.LoadOrCreateDefault();
+        Assert.False(cfg.Server.EnableFtpServer);
+        Assert.Equal(21, cfg.Server.FtpPort);
+        Assert.Equal(50000, cfg.Server.FtpPassivePortStart);
+        Assert.Equal(50100, cfg.Server.FtpPassivePortEnd);
+
+        cfg.Server.EnableFtpServer = true;
+        cfg.Server.FtpPort = 2121;
+        cfg.Server.FtpPassivePortStart = 52000;
+        cfg.Server.FtpPassivePortEnd = 51000; // invalid End < Start -> clamped up to 52000
+        cfg.Server.RequireFtps = true;
+        cfg.Server.EnableSilentAutoUpdate = true;
+        cfg.Server.AutoUpdateHour = 14;
+        cfg.Server.AutoUpdateMinute = 45;
+
+        var saved = store.Save(cfg);
+        Assert.True(saved.Server.EnableFtpServer);
+        Assert.Equal(2121, saved.Server.FtpPort);
+        Assert.Equal(52000, saved.Server.FtpPassivePortStart);
+        Assert.Equal(52000, saved.Server.FtpPassivePortEnd);
+        Assert.True(saved.Server.RequireFtps);
+        Assert.True(saved.Server.EnableSilentAutoUpdate);
+        Assert.Equal(14, saved.Server.AutoUpdateHour);
+        Assert.Equal(45, saved.Server.AutoUpdateMinute);
+
+        var reloaded = new ConfigStore(path).LoadOrCreateDefault();
+        Assert.True(reloaded.Server.EnableFtpServer);
+        Assert.Equal(2121, reloaded.Server.FtpPort);
+        Assert.True(reloaded.Server.RequireFtps);
+        Assert.True(reloaded.Server.EnableSilentAutoUpdate);
+        Assert.Equal(14, reloaded.Server.AutoUpdateHour);
+        Assert.Equal(45, reloaded.Server.AutoUpdateMinute);
+
+        var clientCopy = ConfigStore.SanitizeForClient(reloaded);
+        Assert.True(clientCopy.Server.EnableFtpServer);
+        Assert.Equal(2121, clientCopy.Server.FtpPort);
+        Assert.Equal(52000, clientCopy.Server.FtpPassivePortStart);
+        Assert.Equal(52000, clientCopy.Server.FtpPassivePortEnd);
+        Assert.True(clientCopy.Server.RequireFtps);
+        Assert.True(clientCopy.Server.EnableSilentAutoUpdate);
+        Assert.Equal(14, clientCopy.Server.AutoUpdateHour);
+        Assert.Equal(45, clientCopy.Server.AutoUpdateMinute);
+    }
 }

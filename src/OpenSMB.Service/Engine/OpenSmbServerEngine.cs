@@ -7,6 +7,7 @@ using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging;
 using OpenSMB.Core.Models;
 using OpenSMB.Core.Security;
+using OpenSMB.Service.Ftp;
 using SMBLibrary;
 using SMBLibrary.Authentication.GSSAPI;
 using SMBLibrary.Authentication.NTLM;
@@ -24,10 +25,13 @@ public sealed class OpenSmbServerEngine : IDisposable
     private readonly TransferStats _transferStats = new();
     private readonly BruteForceTracker _bruteForceTracker = new();
     private readonly SessionAccessTracker _sessionAccessTracker = new();
+    private readonly UserAccessStore _userAccessStore = new();
     private readonly ConcurrentDictionary<string, string?> _userUniqueSessionKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sync = new();
 
     private SMBServer? _server;
+    private OpenFtpServer? _ftpServer;
+    private string _ftpError = string.Empty;
     private SMBShareCollection? _activeShares;
     private IPEndPoint? _lastAcceptedEndPoint;
     private readonly Dictionary<string, string> _mountedSharePaths = new(StringComparer.OrdinalIgnoreCase);
@@ -190,6 +194,7 @@ public sealed class OpenSmbServerEngine : IDisposable
                 _lastError = string.Empty;
 
                 _port445Manager.EnsureFirewallRule(ConfigStore.FixedSmbPort);
+                SyncFtpServerLocked(settings, bindIp);
 
                 var msg = $"OpenSMB started on {bindIp}:{ConfigStore.FixedSmbPort} with {_activeShares.Count} share(s).";
                 _logger.LogInformation("{Message}", msg);
@@ -227,6 +232,8 @@ public sealed class OpenSmbServerEngine : IDisposable
             }
             finally
             {
+                StopFtpServerLocked();
+                _userAccessStore.Flush();
                 _server = null;
                 _activeShares = null;
                 _mountedSharePaths.Clear();
@@ -251,9 +258,15 @@ public sealed class OpenSmbServerEngine : IDisposable
             var saved = _configStore.Save(updatedConfig);
             _currentConfig = saved;
             _transferStats.UpdateLimits(saved.Server.MaxReadMbPerSec, saved.Server.MaxWriteMbPerSec);
+            _userAccessStore.PruneUsers(saved.Users.Select(u => u.Username));
 
             if (!_isRunning || _server is null || _activeShares is null)
             {
+                if (!saved.Server.EnableFtpServer)
+                {
+                    _port445Manager.RemoveFtpFirewallRules();
+                    _ftpError = string.Empty;
+                }
                 return (true, "Configuration saved.");
             }
 
@@ -278,8 +291,21 @@ public sealed class OpenSmbServerEngine : IDisposable
                 return Start();
             }
 
-            // Hot-apply Users, Shares & IP Filter Rules without interrupting active TCP connections!
+            bool ftpSettingsChanged =
+                previousServer.EnableFtpServer != saved.Server.EnableFtpServer ||
+                previousServer.FtpPort != saved.Server.FtpPort ||
+                previousServer.FtpPassivePortStart != saved.Server.FtpPassivePortStart ||
+                previousServer.FtpPassivePortEnd != saved.Server.FtpPassivePortEnd;
+
+            // Hot-apply Users, Shares & IP Filter Rules without interrupting active SMB connections!
             SyncSharesLive(saved.Shares);
+            if (ftpSettingsChanged)
+            {
+                var bindIp = IPAddress.TryParse(saved.Server.BindAddress, out var parsedBind)
+                    ? parsedBind
+                    : IPAddress.Any;
+                SyncFtpServerLocked(saved.Server, bindIp);
+            }
             _lastError = string.Empty;
             _logger.LogInformation("Configuration saved and applied live without restarting SMB server.");
             return (true, "Saved and applied live (no restart needed).");
@@ -373,7 +399,19 @@ public sealed class OpenSmbServerEngine : IDisposable
                 TotalBytesWritten = _transferStats.TotalBytesWritten,
                 ReadBytesPerSec = _isRunning ? _lastReadBytesPerSec : 0,
                 WriteBytesPerSec = _isRunning ? _lastWriteBytesPerSec : 0,
-                AutoBannedIps = settings.EnableAutoBan ? _bruteForceTracker.GetActiveBans() : new List<AutoBannedIpDto>()
+                AutoBannedIps = settings.EnableAutoBan ? _bruteForceTracker.GetActiveBans() : new List<AutoBannedIpDto>(),
+                IsFtpRunning = _ftpServer?.IsRunning == true,
+                FtpPort = _ftpServer?.IsRunning == true ? _ftpServer.Port : settings.FtpPort,
+                FtpError = _ftpError,
+                FtpActiveSessionCount = _ftpServer?.ActiveSessionCount ?? 0,
+                FtpPassivePortStart = _ftpServer?.IsRunning == true ? _ftpServer.PassiveStart : settings.FtpPassivePortStart,
+                FtpPassivePortEnd = _ftpServer?.IsRunning == true ? _ftpServer.PassiveEnd : settings.FtpPassivePortEnd,
+                FtpPassivePortsInUse = _ftpServer?.ActivePassivePortCount ?? 0,
+                FtpTlsEnabled = _ftpServer?.IsTlsAvailable == true,
+                FtpRequireTls = settings.RequireFtps,
+                FtpCertThumbprint = _ftpServer?.CertificateThumbprint ?? string.Empty,
+                FtpSessions = _ftpServer?.GetSessionSnapshots() ?? new List<FtpSessionDto>(),
+                UserLastAccessUtc = _userAccessStore.GetSnapshot()
             };
 
             if (_isRunning && _server is not null)
@@ -394,6 +432,7 @@ public sealed class OpenSmbServerEngine : IDisposable
                         var userName = string.IsNullOrEmpty(s.UserName) ? "(Anonymous)" : s.UserName;
                         if (!string.IsNullOrEmpty(s.UserName))
                         {
+                            _userAccessStore.RecordAccess(s.UserName);
                             if (!userSessionGroups.TryGetValue(s.UserName, out var list))
                             {
                                 list = new List<string>();
@@ -465,6 +504,8 @@ public sealed class OpenSmbServerEngine : IDisposable
         {
             return;
         }
+
+        _userAccessStore.RecordAccess(userName);
 
         if (_userUniqueSessionKeys.TryGetValue(userName, out var sessionKey) && !string.IsNullOrEmpty(sessionKey))
         {
@@ -564,6 +605,7 @@ public sealed class OpenSmbServerEngine : IDisposable
         if (status == NTStatus.STATUS_SUCCESS)
         {
             _bruteForceTracker.RecordSuccess(remoteEp.Address);
+            _userAccessStore.RecordAccess(userName);
             return;
         }
 
@@ -603,6 +645,7 @@ public sealed class OpenSmbServerEngine : IDisposable
             try
             {
                 _server?.TerminateConnection(remoteEp);
+                _ftpServer?.DisconnectByIp(remoteEp.Address);
             }
             catch
             {
@@ -802,8 +845,52 @@ public sealed class OpenSmbServerEngine : IDisposable
             groups,
             needsWrite: requestedAccess.HasFlag(FileAccess.Write));
 
+    private void SyncFtpServerLocked(ServerSettings settings, IPAddress bindIp)
+    {
+        StopFtpServerLocked();
+
+        if (!settings.EnableFtpServer)
+        {
+            _port445Manager.RemoveFtpFirewallRules();
+            _ftpError = string.Empty;
+            return;
+        }
+
+        var ftp = new OpenFtpServer(
+            () => _currentConfig,
+            _transferStats,
+            _bruteForceTracker,
+            user => _userAccessStore.RecordAccess(user),
+            _logger,
+            tlsCertCachePath: Path.Combine(_configStore.BaseDirectory, "ftp-tls.pfx"));
+
+        var (ok, msg) = ftp.Start(bindIp, settings.FtpPort, settings.FtpPassivePortStart, settings.FtpPassivePortEnd);
+        if (ok)
+        {
+            _ftpServer = ftp;
+            _ftpError = string.Empty;
+            _port445Manager.EnsureFtpFirewallRules(ftp.Port, ftp.PassiveStart, ftp.PassiveEnd);
+        }
+        else
+        {
+            ftp.Dispose();
+            _ftpError = msg;
+        }
+    }
+
+    private void StopFtpServerLocked()
+    {
+        if (_ftpServer is not null)
+        {
+            try { _ftpServer.Stop(); } catch { }
+            try { _ftpServer.Dispose(); } catch { }
+            _ftpServer = null;
+        }
+    }
+
     public void Dispose()
     {
         Stop();
+        _userAccessStore.Flush();
     }
 }

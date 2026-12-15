@@ -99,8 +99,15 @@ public sealed class ConfigStore
             config.Server.MinFreeDiskGb = Math.Max(0, config.Server.MinFreeDiskGb);
             if (config.Server.AutoBanMaxAttempts <= 0) config.Server.AutoBanMaxAttempts = 5;
             if (config.Server.AutoBanDurationMinutes <= 0) config.Server.AutoBanDurationMinutes = 15;
-
             bool needsMigrationSave = false;
+            if (config.Server.FtpPassivePortStart == 50000 &&
+                (config.Server.FtpPassivePortEnd == 50050 || config.Server.FtpPassivePortEnd == 50099))
+            {
+                config.Server.FtpPassivePortEnd = 50100;
+                needsMigrationSave = true;
+            }
+            NormalizeFtpSettings(config.Server);
+
             foreach (var user in config.Users)
             {
                 if (user.UseWindowsAuth)
@@ -182,13 +189,22 @@ public sealed class ConfigStore
                     MinFreeDiskGb = Math.Max(0, incomingConfig.Server?.MinFreeDiskGb ?? 0),
                     EnableAutoBan = incomingConfig.Server?.EnableAutoBan ?? true,
                     AutoBanMaxAttempts = Math.Clamp(incomingConfig.Server?.AutoBanMaxAttempts ?? 5, 2, 50),
-                    AutoBanDurationMinutes = Math.Clamp(incomingConfig.Server?.AutoBanDurationMinutes ?? 15, 1, 1440)
+                    AutoBanDurationMinutes = Math.Clamp(incomingConfig.Server?.AutoBanDurationMinutes ?? 15, 1, 1440),
+                    EnableFtpServer = incomingConfig.Server?.EnableFtpServer ?? false,
+                    FtpPort = incomingConfig.Server?.FtpPort ?? 21,
+                    FtpPassivePortStart = incomingConfig.Server?.FtpPassivePortStart ?? 50000,
+                    FtpPassivePortEnd = incomingConfig.Server?.FtpPassivePortEnd ?? 50100,
+                    RequireFtps = incomingConfig.Server?.RequireFtps ?? false,
+                    EnableSilentAutoUpdate = incomingConfig.Server?.EnableSilentAutoUpdate ?? false,
+                    AutoUpdateHour = Math.Clamp(incomingConfig.Server?.AutoUpdateHour ?? 3, 0, 23),
+                    AutoUpdateMinute = Math.Clamp(incomingConfig.Server?.AutoUpdateMinute ?? 0, 0, 59)
                 },
                 Users = new List<UserConfig>(),
                 Groups = new List<GroupConfig>(),
                 Shares = new List<ShareConfig>()
             };
 
+            NormalizeFtpSettings(normalized.Server);
             foreach (var u in incomingConfig.Users ?? Enumerable.Empty<UserConfig>())
             {
                 var username = (u.Username ?? string.Empty).Trim();
@@ -329,7 +345,15 @@ public sealed class ConfigStore
                 MinFreeDiskGb = source.Server.MinFreeDiskGb,
                 EnableAutoBan = source.Server.EnableAutoBan,
                 AutoBanMaxAttempts = source.Server.AutoBanMaxAttempts,
-                AutoBanDurationMinutes = source.Server.AutoBanDurationMinutes
+                AutoBanDurationMinutes = source.Server.AutoBanDurationMinutes,
+                EnableFtpServer = source.Server.EnableFtpServer,
+                FtpPort = source.Server.FtpPort,
+                FtpPassivePortStart = source.Server.FtpPassivePortStart,
+                FtpPassivePortEnd = source.Server.FtpPassivePortEnd,
+                RequireFtps = source.Server.RequireFtps,
+                EnableSilentAutoUpdate = source.Server.EnableSilentAutoUpdate,
+                AutoUpdateHour = source.Server.AutoUpdateHour,
+                AutoUpdateMinute = source.Server.AutoUpdateMinute
             },
             Users = source.Users.Select(u => new UserConfig
             {
@@ -507,6 +531,15 @@ public sealed class ConfigStore
         {
             // Best effort if running unprivileged
         }
+    }
+
+    private static void NormalizeFtpSettings(ServerSettings server)
+    {
+        server.FtpPort = server.FtpPort is >= 1 and <= 65535 ? server.FtpPort : 21;
+        server.FtpPassivePortStart = Math.Clamp(server.FtpPassivePortStart <= 0 ? 50000 : server.FtpPassivePortStart, 1024, 65535);
+        server.FtpPassivePortEnd = Math.Clamp(server.FtpPassivePortEnd <= 0 ? Math.Max(server.FtpPassivePortStart, 50100) : server.FtpPassivePortEnd, server.FtpPassivePortStart, 65535);
+        server.AutoUpdateHour = Math.Clamp(server.AutoUpdateHour, 0, 23);
+        server.AutoUpdateMinute = Math.Clamp(server.AutoUpdateMinute, 0, 59);
     }
 
     private static AppConfig CreateDefaultConfig()

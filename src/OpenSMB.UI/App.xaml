@@ -318,7 +318,8 @@
 
         <!-- Pixel-Aligned Sortable & Resizable DataGrid Header, Cell, and Row Styles -->
         <Style x:Key="ColumnHeaderGripperStyle" TargetType="Thumb">
-            <Setter Property="Width" Value="7"/>
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="Panel.ZIndex" Value="2"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="SizeWE"/>
             <Setter Property="Template">
@@ -331,7 +332,8 @@
         </Style>
 
         <Style x:Key="ColumnRightHeaderGripperStyle" TargetType="Thumb">
-            <Setter Property="Width" Value="7"/>
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="Panel.ZIndex" Value="2"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="SizeWE"/>
             <Setter Property="Template">
