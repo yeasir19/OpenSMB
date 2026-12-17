@@ -150,6 +150,20 @@ dotnet test OpenSMB.sln -c Release
 
 ---
 
+## Support OpenSMB
+
+If **OpenSMB** helps simplify your home lab, office sharing, or local NAS setup, consider supporting ongoing development:
+
+<p>
+  <a href="https://buy.polar.sh/polar_cl_HoCEREdnHQFiqCIewhburL5ZCkMP22tll3BD21lIMN7">
+    <img src="https://img.shields.io/badge/Donate_%2F_Sponsor-Polar.sh-EC4899?style=for-the-badge" alt="Donate / Sponsor OpenSMB on Polar.sh" />
+  </a>
+</p>
+
+You can also star the repository, report issues, or sponsor directly via **[Polar.sh](https://buy.polar.sh/polar_cl_HoCEREdnHQFiqCIewhburL5ZCkMP22tll3BD21lIMN7)** — no raw checkout URL clutter.
+
+---
+
 ## Documentation & Community
 
 - [Changelog](CHANGELOG.md)
