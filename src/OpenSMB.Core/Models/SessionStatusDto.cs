@@ -23,13 +23,25 @@ public sealed class ServerStatusDto
     public string FtpError { get; set; } = string.Empty;
     public int FtpActiveSessionCount { get; set; }
     public int FtpPassivePortStart { get; set; } = 50000;
-    public int FtpPassivePortEnd { get; set; } = 50100;
+    public int FtpPassivePortEnd { get; set; } = 50099;
     public int FtpPassivePortsInUse { get; set; }
     public bool FtpTlsEnabled { get; set; }
     public bool FtpRequireTls { get; set; }
     public string FtpCertThumbprint { get; set; } = string.Empty;
     public List<FtpSessionDto> FtpSessions { get; set; } = new();
+    public bool IsSleepPrevented { get; set; }
+    public Dictionary<string, long> ShareUsedBytes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<DiskHealthDto> DiskHealth { get; set; } = new();
     public Dictionary<string, DateTimeOffset> UserLastAccessUtc { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class DiskHealthDto
+{
+    public string DriveLetter { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public string HealthStatus { get; set; } = "Unknown";
+    public long TotalBytes { get; set; }
+    public long FreeBytes { get; set; }
 }
 
 public sealed class FtpSessionDto

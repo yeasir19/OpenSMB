@@ -28,7 +28,7 @@ public sealed class GitHubUpdaterService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.5.9");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSMB-Updater/1.6.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -57,19 +57,42 @@ public sealed class GitHubUpdaterService
     public static (string? Name, string? Url, long Size, string? ShaUrl, bool IsSlim) SelectBestInstaller(
         IReadOnlyList<(string Name, string Url, long Size)> exeAssets,
         IReadOnlyDictionary<string, string> shaAssets,
-        bool hasGlobalDotNet8Runtime)
+        bool hasGlobalDotNet8Runtime) =>
+        SelectBestInstaller(exeAssets, shaAssets, hasGlobalDotNet8Runtime, Environment.Is64BitOperatingSystem);
+
+    public static (string? Name, string? Url, long Size, string? ShaUrl, bool IsSlim) SelectBestInstaller(
+        IReadOnlyList<(string Name, string Url, long Size)> exeAssets,
+        IReadOnlyDictionary<string, string> shaAssets,
+        bool hasGlobalDotNet8Runtime,
+        bool is64BitOperatingSystem)
     {
         if (exeAssets.Count == 0)
         {
             return (null, null, 0, null, false);
         }
 
-        var slimAsset = exeAssets.FirstOrDefault(x => x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
-        var fullAsset = exeAssets.FirstOrDefault(x => !x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
+        string targetArch = is64BitOperatingSystem ? "x64" : "x86";
+        string otherArch = is64BitOperatingSystem ? "x86" : "x64";
+
+        var archMatched = exeAssets
+            .Where(x => x.Name.Contains(targetArch, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var candidates = archMatched.Count > 0
+            ? archMatched
+            : exeAssets.Where(x => !x.Name.Contains(otherArch, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (candidates.Count == 0)
+        {
+            candidates = exeAssets.ToList();
+        }
+
+        var slimAsset = candidates.FirstOrDefault(x => x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
+        var fullAsset = candidates.FirstOrDefault(x => !x.Name.Contains("Slim", StringComparison.OrdinalIgnoreCase));
 
         var chosen = (hasGlobalDotNet8Runtime && !string.IsNullOrEmpty(slimAsset.Url))
             ? slimAsset
-            : (!string.IsNullOrEmpty(fullAsset.Url) ? fullAsset : exeAssets[0]);
+            : (!string.IsNullOrEmpty(fullAsset.Url) ? fullAsset : candidates[0]);
 
         string? shaUrl = shaAssets.TryGetValue(chosen.Name + ".sha256", out var exactSha)
             ? exactSha
@@ -119,15 +142,15 @@ public sealed class GitHubUpdaterService
         var (installerName, installerUrl, installerSize, shaUrl, isSlim) =
             SelectBestInstaller(exeAssets, shaAssets, HasGlobalDotNet8DesktopRuntime());
 
-        var currentVer = ParseVersion(currentVersionText);
-        var latestVer = ParseVersion(tagName);
-        bool updateAvailable = latestVer > currentVer;
+        var currentVerText = FormatVersionDisplay(currentVersionText);
+        var latestVerText = string.IsNullOrWhiteSpace(tagName) ? FormatVersionDisplay(tagName) : tagName;
+        bool updateAvailable = IsNewerVersion(currentVersionText, tagName);
 
         return new UpdateCheckResult
         {
             IsUpdateAvailable = updateAvailable,
-            CurrentVersion = FormatVersion(currentVer),
-            LatestVersion = string.IsNullOrWhiteSpace(tagName) ? FormatVersion(latestVer) : tagName,
+            CurrentVersion = currentVerText,
+            LatestVersion = latestVerText,
             ReleaseNotes = notes,
             ReleasePageUrl = htmlUrl,
             InstallerUrl = installerUrl,
@@ -205,13 +228,67 @@ public sealed class GitHubUpdaterService
         return targetPath;
     }
 
-    private static Version ParseVersion(string raw)
+    public static bool IsNewerVersion(string currentRaw, string latestRaw) =>
+        CompareVersions(latestRaw, currentRaw) > 0;
+
+    public static int CompareVersions(string leftRaw, string rightRaw)
     {
-        var cleaned = raw.Trim().TrimStart('v', 'V');
-        var dashIdx = cleaned.IndexOf('-');
-        if (dashIdx >= 0) cleaned = cleaned[..dashIdx];
-        return Version.TryParse(cleaned, out var ver) ? ver : new Version(0, 0, 0);
+        var (leftCore, leftPre) = ParseSemVer(leftRaw);
+        var (rightCore, rightPre) = ParseSemVer(rightRaw);
+
+        int coreCmp = leftCore.CompareTo(rightCore);
+        if (coreCmp != 0) return coreCmp;
+
+        // Stable release (empty prerelease) is always newer than any prerelease of the same core version.
+        bool leftIsStable = string.IsNullOrEmpty(leftPre);
+        bool rightIsStable = string.IsNullOrEmpty(rightPre);
+        if (leftIsStable && rightIsStable) return 0;
+        if (leftIsStable) return 1;
+        if (rightIsStable) return -1;
+
+        var leftParts = leftPre.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var rightParts = rightPre.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        int len = Math.Max(leftParts.Length, rightParts.Length);
+        for (int i = 0; i < len; i++)
+        {
+            if (i >= leftParts.Length) return -1;
+            if (i >= rightParts.Length) return 1;
+
+            bool lInt = int.TryParse(leftParts[i], out int li);
+            bool rInt = int.TryParse(rightParts[i], out int ri);
+            int cmp = (lInt && rInt)
+                ? li.CompareTo(ri)
+                : string.Compare(leftParts[i], rightParts[i], StringComparison.OrdinalIgnoreCase);
+            if (cmp != 0) return cmp;
+        }
+
+        return 0;
     }
 
-    private static string FormatVersion(Version ver) => $"v{ver.Major}.{ver.Minor}.{Math.Max(ver.Build, 0)}";
+    private static (Version Core, string Prerelease) ParseSemVer(string raw)
+    {
+        var cleaned = (raw ?? string.Empty).Trim().TrimStart('v', 'V');
+        var plusIdx = cleaned.IndexOf('+');
+        if (plusIdx >= 0) cleaned = cleaned[..plusIdx];
+
+        var dashIdx = cleaned.IndexOf('-');
+        string prerelease = string.Empty;
+        if (dashIdx >= 0)
+        {
+            prerelease = cleaned[(dashIdx + 1)..].Trim();
+            cleaned = cleaned[..dashIdx];
+        }
+
+        var core = Version.TryParse(cleaned, out var ver)
+            ? new Version(Math.Max(ver.Major, 0), Math.Max(ver.Minor, 0), Math.Max(ver.Build, 0))
+            : new Version(0, 0, 0);
+        return (core, prerelease);
+    }
+
+    private static string FormatVersionDisplay(string raw)
+    {
+        var (core, pre) = ParseSemVer(raw);
+        var baseStr = $"v{core.Major}.{core.Minor}.{core.Build}";
+        return string.IsNullOrEmpty(pre) ? baseStr : $"{baseStr}-{pre}";
+    }
 }

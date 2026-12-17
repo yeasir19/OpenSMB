@@ -33,6 +33,9 @@ public sealed class OpenFtpServer : IDisposable
     private readonly ILogger _logger;
     private readonly Func<string, string, bool> _windowsAuthValidator;
     private readonly X509Certificate2 _tlsCert;
+    private readonly ShareStorageService? _storageService;
+    private readonly Action? _onTransferActivity;
+    private readonly SessionAccessTracker _accessTracker = new();
 
     private readonly ConcurrentDictionary<int, FtpClientSession> _sessions = new();
     private readonly ConcurrentDictionary<int, byte> _inUsePassivePorts = new();
@@ -48,9 +51,9 @@ public sealed class OpenFtpServer : IDisposable
     public bool IsRunning { get; private set; }
     public int Port { get; private set; } = 21;
     public int PassiveStart { get; private set; } = 50000;
-    public int PassiveEnd { get; private set; } = 50100;
+    public int PassiveEnd { get; private set; } = 50099;
     public string LastError { get; private set; } = string.Empty;
-    public int ActiveSessionCount => _sessions.Count;
+    public int ActiveSessionCount => GetSessionSnapshots().Count;
     public int ActivePassivePortCount => _inUsePassivePorts.Count;
     public bool IsTlsAvailable => _tlsCert is not null;
     public string CertificateThumbprint => _tlsCert.Thumbprint;
@@ -63,7 +66,9 @@ public sealed class OpenFtpServer : IDisposable
         ILogger logger,
         Func<string, string, bool>? windowsAuthValidator = null,
         string? tlsCertCachePath = null,
-        X509Certificate2? tlsCertificate = null)
+        X509Certificate2? tlsCertificate = null,
+        ShareStorageService? storageService = null,
+        Action? onTransferActivity = null)
     {
         _configProvider = configProvider;
         _transferStats = transferStats;
@@ -72,13 +77,134 @@ public sealed class OpenFtpServer : IDisposable
         _logger = logger;
         _windowsAuthValidator = windowsAuthValidator ?? ValidateWindowsUserDefault;
         _tlsCert = tlsCertificate ?? CreateOrLoadSelfSignedCertificate(tlsCertCachePath, _logger);
+        _storageService = storageService;
+        _onTransferActivity = onTransferActivity;
     }
 
-    public List<FtpSessionDto> GetSessionSnapshots() =>
-        _sessions.Values
-            .Select(s => s.ToDto())
-            .OrderByDescending(s => s.ConnectedUtc)
-            .ToList();
+    public List<FtpSessionDto> GetSessionSnapshots()
+    {
+        var all = _sessions.Values.ToList();
+        var result = new List<FtpSessionDto>();
+
+        var authenticatedGroups = all
+            .Where(s => s.IsAuthenticated)
+            .GroupBy(s => $"{s.NormalizedIp}|{s.AuthenticatedUser!.ToUpperInvariant()}", StringComparer.Ordinal);
+
+        var authIps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var grp in authenticatedGroups)
+        {
+            var ordered = grp.OrderBy(s => s.ConnectedUtc).ToList();
+            var primary = ordered[0];
+            authIps.Add(primary.NormalizedIp);
+            var activePath = ordered
+                .Select(s => s.CurrentPath)
+                .FirstOrDefault(p => !string.IsNullOrEmpty(p) && p != "/") ?? primary.CurrentPath;
+
+            result.Add(new FtpSessionDto
+            {
+                SessionId = primary.SessionId,
+                ClientEndPoint = primary.RemoteLabel,
+                Username = primary.AuthenticatedUser!,
+                ProtocolLabel = ordered.Any(s => s.IsEncrypted) ? "FTPS" : "FTP",
+                CurrentPath = activePath,
+                ConnectedUtc = primary.ConnectedUtc
+            });
+        }
+
+        // Only surface unauthenticated handshake sockets if that IP has no authenticated session yet
+        foreach (var pending in all.Where(s => !s.IsAuthenticated && !authIps.Contains(s.NormalizedIp))
+                     .GroupBy(s => s.NormalizedIp, StringComparer.Ordinal)
+                     .Select(g => g.OrderBy(s => s.ConnectedUtc).First()))
+        {
+            result.Add(pending.ToDto());
+        }
+
+        return result.OrderByDescending(s => s.ConnectedUtc).ToList();
+    }
+
+    public List<ActiveSessionDto> GetActiveSessionDtos()
+    {
+        var authenticatedGroups = _sessions.Values
+            .Where(s => s.IsAuthenticated)
+            .GroupBy(s => $"{s.NormalizedIp}|{s.AuthenticatedUser!.ToUpperInvariant()}", StringComparer.Ordinal);
+
+        var result = new List<ActiveSessionDto>();
+        foreach (var grp in authenticatedGroups)
+        {
+            var ordered = grp.OrderBy(s => s.ConnectedUtc).ToList();
+            var primary = ordered[0];
+            var sessionKey = primary.SessionKey;
+
+            var liveHandles = ordered
+                .SelectMany(s => s.GetActiveTransfersSnapshot())
+                .ToList();
+
+            var activeCwd = ordered
+                .OrderByDescending(s => s.LastActivityUtc)
+                .Select(s => (s.CurrentPath, s.LastActivityUtc))
+                .FirstOrDefault(x => !string.IsNullOrEmpty(x.CurrentPath) && x.CurrentPath != "/");
+            if (!string.IsNullOrEmpty(activeCwd.CurrentPath))
+            {
+                var cwdDisplay = FtpClientSession.ToDisplayPath(activeCwd.CurrentPath);
+                if (!string.IsNullOrEmpty(cwdDisplay))
+                {
+                    liveHandles.Add((cwdDisplay, "Browse", activeCwd.LastActivityUtc));
+                }
+            }
+
+            var recent = _accessTracker.ReconcileAndSnapshot(sessionKey, liveHandles);
+            var openFiles = liveHandles
+                .Where(h => h.Access != "Browse")
+                .Select(h => $"{h.Path} [{h.Access}]")
+                .ToList();
+
+            result.Add(new ActiveSessionDto
+            {
+                ClientEndPoint = primary.RemoteLabel,
+                MachineName = "FTP Client",
+                Username = primary.AuthenticatedUser!,
+                Dialect = ordered.Any(s => s.IsEncrypted) ? "FTPS" : "FTP",
+                CreationTimeUtc = primary.ConnectedUtc.UtcDateTime,
+                OpenFileCount = openFiles.Count,
+                OpenFiles = openFiles,
+                RecentFiles = recent
+            });
+        }
+
+        return result.OrderByDescending(dto => dto.CreationTimeUtc).ToList();
+    }
+
+    public bool DisconnectSessionByEndPoint(string clientEndPoint)
+    {
+        if (string.IsNullOrWhiteSpace(clientEndPoint)) return false;
+        var target = clientEndPoint.Trim();
+        string? targetNormIp = null;
+        if (IPEndPoint.TryParse(target, out var ep))
+        {
+            targetNormIp = NormalizeIpString(ep.Address);
+        }
+        else if (IPAddress.TryParse(target, out var ipOnly))
+        {
+            targetNormIp = NormalizeIpString(ipOnly);
+        }
+
+        bool disconnected = false;
+        foreach (var session in _sessions.Values.ToList())
+        {
+            if (string.Equals(session.RemoteLabel, target, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(targetNormIp) && string.Equals(session.NormalizedIp, targetNormIp, StringComparison.OrdinalIgnoreCase)))
+            {
+                _sessions.TryRemove(session.SessionId, out _);
+                session.Dispose();
+                disconnected = true;
+            }
+        }
+        if (disconnected)
+        {
+            _accessTracker.PruneDisconnectedSessions(_sessions.Values.Select(s => s.SessionKey));
+        }
+        return disconnected;
+    }
 
     public (bool Success, string Message) Start(IPAddress bindIp, int port, int passiveStart, int passiveEnd)
     {
@@ -177,9 +303,11 @@ public sealed class OpenFtpServer : IDisposable
         {
             if (string.Equals(BruteForceTracker.NormalizeIp(session.RemoteIp), normalized, StringComparison.OrdinalIgnoreCase))
             {
+                _sessions.TryRemove(session.SessionId, out _);
                 session.Dispose();
             }
         }
+        _accessTracker.PruneDisconnectedSessions(_sessions.Values.Select(s => s.SessionKey));
     }
 
     public void Dispose()
@@ -224,7 +352,7 @@ public sealed class OpenFtpServer : IDisposable
 
     private async Task HandleClientConnectionAsync(TcpClient tcp, CancellationToken ct)
     {
-        var remoteEp = tcp.Client.RemoteEndPoint as IPEndPoint;
+        var remoteEp = NormalizeEndPoint(tcp.Client.RemoteEndPoint);
         var remoteIp = remoteEp?.Address ?? IPAddress.Loopback;
         var cfg = _configProvider();
         var serverSettings = cfg.Server;
@@ -246,7 +374,7 @@ public sealed class OpenFtpServer : IDisposable
         int sessionId = Interlocked.Increment(ref _nextSessionId);
         using var session = new FtpClientSession(this, sessionId, tcp, remoteIp, remoteEp?.ToString() ?? remoteIp.ToString());
         _sessions[sessionId] = session;
-        _logger.LogInformation("[FTP] Incoming FTP connection from {RemoteEndPoint}", remoteEp);
+        _logger.LogDebug("[FTP] Incoming connection from {RemoteEndPoint}", remoteEp);
 
         try
         {
@@ -255,7 +383,21 @@ public sealed class OpenFtpServer : IDisposable
         finally
         {
             _sessions.TryRemove(sessionId, out _);
+            _accessTracker.PruneDisconnectedSessions(_sessions.Values.Select(s => s.SessionKey));
         }
+    }
+
+    public static string NormalizeIpString(IPAddress address)
+    {
+        var ip = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return ip.ToString();
+    }
+
+    public static IPEndPoint? NormalizeEndPoint(EndPoint? endPoint)
+    {
+        if (endPoint is not IPEndPoint ipEp) return null;
+        var addr = ipEp.Address.IsIPv4MappedToIPv6 ? ipEp.Address.MapToIPv4() : ipEp.Address;
+        return new IPEndPoint(addr, ipEp.Port);
     }
 
     private static async Task TryRejectControlAsync(TcpClient tcp, string line)
@@ -412,7 +554,20 @@ public sealed class OpenFtpServer : IDisposable
         {
             _bruteForceTracker.RecordSuccess(remoteIp);
             _onUserAuthenticated(user!.Username);
-            _logger.LogInformation("[FTP] User '{User}' logged in from {RemoteEndPoint}", user.Username, remoteLabel);
+            var normIp = BruteForceTracker.NormalizeIp(remoteIp) ?? remoteIp.ToString();
+            bool alreadyLoggedInFromClient = _sessions.Values.Any(s =>
+                s.IsAuthenticated &&
+                string.Equals(s.NormalizedIp, normIp, StringComparison.Ordinal) &&
+                string.Equals(s.AuthenticatedUser, user.Username, StringComparison.OrdinalIgnoreCase));
+
+            if (!alreadyLoggedInFromClient)
+            {
+                _logger.LogInformation("[FTP] User '{User}' connected from {Ip}", user.Username, normIp);
+            }
+            else
+            {
+                _logger.LogDebug("[FTP] Additional worker channel for '{User}' from {RemoteEndPoint}", user.Username, remoteLabel);
+            }
             denyMessage = string.Empty;
             return true;
         }
@@ -531,6 +686,38 @@ public sealed class OpenFtpServer : IDisposable
         return stack.Count == 0 ? "/" : "/" + string.Join('/', stack);
     }
 
+    internal static ShareConfig? ResolveDefaultWritableShare(AppConfig config, string username, out string errorReason)
+    {
+        var writable = (config.Shares ?? Enumerable.Empty<ShareConfig>())
+            .Where(s => s.IsEnabled &&
+                        !string.IsNullOrWhiteSpace(s.LocalPath) &&
+                        Directory.Exists(s.LocalPath) &&
+                        ShareAccessEvaluator.IsAccessAllowed(s, username, config.Groups, needsWrite: true))
+            .ToList();
+
+        if (!string.IsNullOrWhiteSpace(config.Server?.FtpDefaultShare))
+        {
+            var chosen = writable.FirstOrDefault(s =>
+                string.Equals(s.Name.Trim(), config.Server.FtpDefaultShare.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (chosen is not null)
+            {
+                errorReason = string.Empty;
+                return chosen;
+            }
+        }
+
+        if (writable.Count == 1)
+        {
+            errorReason = string.Empty;
+            return writable[0];
+        }
+
+        errorReason = writable.Count == 0
+            ? "Share not found or no writable share available."
+            : "Multiple writable shares exist. Set Default FTP Folder in Settings -> Advanced, or upload under /<ShareName>.";
+        return null;
+    }
+
     internal static ResolvedPath ResolveVirtualPath(string virtualPath, AppConfig config, string username)
     {
         var normalized = string.IsNullOrWhiteSpace(virtualPath) ? "/" : virtualPath;
@@ -540,12 +727,25 @@ public sealed class OpenFtpServer : IDisposable
             return new ResolvedPath { IsValid = true, IsVirtualRoot = true, VirtualPath = "/" };
         }
 
-        var shareName = segments[0];
+        var firstSegment = segments[0];
         var share = config.Shares.FirstOrDefault(s =>
-            s.IsEnabled && string.Equals(s.Name.Trim(), shareName, StringComparison.OrdinalIgnoreCase));
-        if (share is null)
+            s.IsEnabled && string.Equals(s.Name.Trim(), firstSegment, StringComparison.OrdinalIgnoreCase));
+        IEnumerable<string> subSegments;
+
+        if (share is not null)
         {
-            return new ResolvedPath { IsValid = false, ErrorMessage = "Share not found or disabled." };
+            subSegments = segments.Skip(1);
+        }
+        else
+        {
+            // Direct camera/device access in "/" (e.g. Hikvision MKD/STOR with File Path disabled):
+            // route into configured FtpDefaultShare, or automatically into the sole writable share.
+            share = ResolveDefaultWritableShare(config, username, out var fallbackError);
+            if (share is null)
+            {
+                return new ResolvedPath { IsValid = false, ErrorMessage = fallbackError };
+            }
+            subSegments = segments;
         }
 
         if (!ShareAccessEvaluator.IsAccessAllowed(share, username, config.Groups, needsWrite: false))
@@ -559,9 +759,10 @@ public sealed class OpenFtpServer : IDisposable
         }
 
         var shareRootFull = Path.GetFullPath(share.LocalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var combined = segments.Length == 1
+        var relParts = subSegments.ToArray();
+        var combined = relParts.Length == 0
             ? shareRootFull
-            : Path.GetFullPath(Path.Combine(new[] { shareRootFull }.Concat(segments.Skip(1)).ToArray()));
+            : Path.GetFullPath(Path.Combine(new[] { shareRootFull }.Concat(relParts).ToArray()));
 
         var sharePrefix = shareRootFull + Path.DirectorySeparatorChar;
         if (!string.Equals(combined, shareRootFull, StringComparison.OrdinalIgnoreCase) &&
@@ -575,7 +776,7 @@ public sealed class OpenFtpServer : IDisposable
         {
             IsValid = true,
             IsVirtualRoot = false,
-            VirtualPath = "/" + share.Name.Trim() + (segments.Length > 1 ? "/" + string.Join('/', segments.Skip(1)) : string.Empty),
+            VirtualPath = "/" + share.Name.Trim() + (relParts.Length > 0 ? "/" + string.Join('/', relParts) : string.Empty),
             Share = share,
             LocalPath = combined,
             CanWrite = canWrite
@@ -618,8 +819,23 @@ public sealed class OpenFtpServer : IDisposable
         private int _passivePort;
         private IPEndPoint? _activeEndpoint;
         private int _disposed;
+        private readonly ConcurrentDictionary<int, (string Path, string Access, DateTimeOffset OpenedUtc)> _activeTransfers = new();
+        private int _nextTransferId;
 
         public IPAddress RemoteIp { get; }
+        public int SessionId => _sessionId;
+        public string RemoteLabel => _remoteLabel;
+        public string NormalizedIp { get; }
+        public bool IsAuthenticated => !string.IsNullOrEmpty(_authenticatedUser);
+        public string? AuthenticatedUser => _authenticatedUser;
+        public bool IsEncrypted => _isEncryptedControl;
+        public string CurrentPath => _cwd;
+        public DateTimeOffset ConnectedUtc => _connectedUtc;
+        public DateTimeOffset LastActivityUtc { get; private set; } = DateTimeOffset.UtcNow;
+
+        public string SessionKey => string.IsNullOrEmpty(_authenticatedUser)
+            ? $"FTP|{_sessionId}|{NormalizedIp}"
+            : $"FTP|{NormalizedIp}|{_authenticatedUser.ToUpperInvariant()}";
 
         public FtpClientSession(OpenFtpServer server, int sessionId, TcpClient client, IPAddress remoteIp, string remoteLabel)
         {
@@ -627,10 +843,20 @@ public sealed class OpenFtpServer : IDisposable
             _sessionId = sessionId;
             _controlClient = client;
             RemoteIp = remoteIp;
+            NormalizedIp = NormalizeIpString(remoteIp);
             _remoteLabel = remoteLabel;
             _controlStream = client.GetStream();
             _reader = new StreamReader(_controlStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
             _writer = new StreamWriter(_controlStream, new UTF8Encoding(false), bufferSize: 4096, leaveOpen: true) { NewLine = "\r\n", AutoFlush = true };
+        }
+
+        public List<(string Path, string Access, DateTimeOffset OpenedUtc)> GetActiveTransfersSnapshot() =>
+            _activeTransfers.Values.ToList();
+
+        internal static string ToDisplayPath(string virtualPath)
+        {
+            var trimmed = (virtualPath ?? string.Empty).Replace('/', '\\').TrimStart('\\');
+            return string.IsNullOrEmpty(trimmed) ? string.Empty : "\\" + trimmed;
         }
 
         public FtpSessionDto ToDto() => new()
@@ -638,7 +864,7 @@ public sealed class OpenFtpServer : IDisposable
             SessionId = _sessionId,
             ClientEndPoint = _remoteLabel,
             Username = string.IsNullOrEmpty(_authenticatedUser) ? "(Authenticating)" : _authenticatedUser,
-            ProtocolLabel = _isEncryptedControl ? "FTPS (TLS)" : "FTP",
+            ProtocolLabel = _isEncryptedControl ? "FTPS" : "FTP",
             CurrentPath = _cwd,
             ConnectedUtc = _connectedUtc
         };
@@ -711,7 +937,7 @@ public sealed class OpenFtpServer : IDisposable
             _reader = new StreamReader(ssl, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
             _writer = new StreamWriter(ssl, new UTF8Encoding(false), bufferSize: 4096, leaveOpen: true) { NewLine = "\r\n", AutoFlush = true };
             _isEncryptedControl = true;
-            _server._logger.LogInformation("[FTP] Session #{Id} upgraded control channel to FTPS (TLS {Protocol})", _sessionId, ssl.SslProtocol);
+            _server._logger.LogDebug("[FTP] Session #{Id} upgraded control channel to FTPS (TLS {Protocol})", _sessionId, ssl.SslProtocol);
             return true;
         }
 
@@ -971,13 +1197,14 @@ public sealed class OpenFtpServer : IDisposable
                 return;
             }
 
-            if (!resolved.IsVirtualRoot && !Directory.Exists(resolved.LocalPath))
+            if (IsProtectedTrashTarget(resolved) || (!resolved.IsVirtualRoot && !Directory.Exists(resolved.LocalPath)))
             {
                 await SendAsync("550 Directory not found.");
                 return;
             }
 
             _cwd = resolved.VirtualPath;
+            LastActivityUtc = DateTimeOffset.UtcNow;
             await SendAsync($"250 Directory changed to \"{_cwd}\".");
         }
 
@@ -1131,7 +1358,7 @@ public sealed class OpenFtpServer : IDisposable
         private async Task HandleSizeAsync(string arg)
         {
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
-            if (!resolved.IsValid || resolved.IsVirtualRoot || !File.Exists(resolved.LocalPath))
+            if (!resolved.IsValid || resolved.IsVirtualRoot || IsProtectedTrashTarget(resolved) || !File.Exists(resolved.LocalPath))
             {
                 await SendAsync("550 File not found.");
                 return;
@@ -1143,7 +1370,7 @@ public sealed class OpenFtpServer : IDisposable
         private async Task HandleMdtmAsync(string arg)
         {
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
-            if (!resolved.IsValid || resolved.IsVirtualRoot || !File.Exists(resolved.LocalPath))
+            if (!resolved.IsValid || resolved.IsVirtualRoot || IsProtectedTrashTarget(resolved) || !File.Exists(resolved.LocalPath))
             {
                 await SendAsync("550 File not found.");
                 return;
@@ -1157,9 +1384,9 @@ public sealed class OpenFtpServer : IDisposable
             var cfg = _server._configProvider();
             var target = string.IsNullOrWhiteSpace(arg) ? _cwd : CombineVirtualPath(_cwd, arg);
             var resolved = ResolveVirtualPath(target, cfg, _authenticatedUser!);
-            if (!resolved.IsValid)
+            if (!resolved.IsValid || IsProtectedTrashTarget(resolved))
             {
-                await SendAsync($"550 {resolved.ErrorMessage}");
+                await SendAsync("550 Path not found.");
                 return;
             }
 
@@ -1204,9 +1431,9 @@ public sealed class OpenFtpServer : IDisposable
 
             var cfg = _server._configProvider();
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, cleanArg), cfg, _authenticatedUser!);
-            if (!resolved.IsValid)
+            if (!resolved.IsValid || IsProtectedTrashTarget(resolved))
             {
-                await SendAsync($"550 {resolved.ErrorMessage}");
+                await SendAsync(resolved.IsValid ? "550 Path not found." : $"550 {resolved.ErrorMessage}");
                 return;
             }
 
@@ -1239,8 +1466,13 @@ public sealed class OpenFtpServer : IDisposable
                     else if (Directory.Exists(resolved.LocalPath))
                     {
                         var dir = new DirectoryInfo(resolved.LocalPath!);
+                        bool hideTrash = resolved.Share?.EnableRecycleBin == true;
                         foreach (var sub in dir.EnumerateDirectories())
                         {
+                            if (hideTrash && string.Equals(sub.Name, ShareStorageService.TrashFolderName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
                             AppendEntryLine(sb, cmd, sub.Name, isDir: true, size: 0, sub.LastWriteTimeUtc);
                         }
                         foreach (var file in dir.EnumerateFiles())
@@ -1266,6 +1498,7 @@ public sealed class OpenFtpServer : IDisposable
             }
 
             _server._onUserAuthenticated(_authenticatedUser!);
+            LastActivityUtc = DateTimeOffset.UtcNow;
             await SendAsync("226 Transfer complete.");
         }
 
@@ -1295,7 +1528,7 @@ public sealed class OpenFtpServer : IDisposable
         private async Task HandleRetrAsync(string arg, CancellationToken ct)
         {
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
-            if (!resolved.IsValid || resolved.IsVirtualRoot || !File.Exists(resolved.LocalPath))
+            if (!resolved.IsValid || resolved.IsVirtualRoot || IsProtectedTrashTarget(resolved) || !File.Exists(resolved.LocalPath))
             {
                 await SendAsync("550 File not found or access denied.");
                 return;
@@ -1303,6 +1536,10 @@ public sealed class OpenFtpServer : IDisposable
 
             long offset = _restartOffset;
             _restartOffset = 0;
+
+            var displayPath = ToDisplayPath(resolved.VirtualPath);
+            int transferId = Interlocked.Increment(ref _nextTransferId);
+            _activeTransfers[transferId] = (displayPath, "Read", DateTimeOffset.UtcNow);
 
             await SendAsync("150 Opening binary mode data connection for download.");
             var (dataClient, usedPort) = await OpenDataClientAsync(ct);
@@ -1329,12 +1566,15 @@ public sealed class OpenFtpServer : IDisposable
                     {
                         await dataStream.WriteAsync(buffer.AsMemory(0, read), ct);
                         _server._transferStats.AddRead(read);
+                        _server._onTransferActivity?.Invoke();
                     }
                     await dataStream.FlushAsync(ct);
                 }
 
                 _server._onUserAuthenticated(_authenticatedUser!);
-                _server._logger.LogInformation("[FILE] [FTP] FILE_READ {VirtualPath} by {User} from {Remote}", resolved.VirtualPath, _authenticatedUser, _remoteLabel);
+                LastActivityUtc = DateTimeOffset.UtcNow;
+                _server._accessTracker.RecordImmediateAccess(SessionKey, displayPath, "Read");
+                _server._logger.LogDebug("[FILE] [{Proto}] Read {DisplayPath} by {User}", _isEncryptedControl ? "FTPS" : "FTP", displayPath, _authenticatedUser);
                 await SendAsync("226 Transfer complete.");
             }
             catch (Exception ex)
@@ -1344,6 +1584,7 @@ public sealed class OpenFtpServer : IDisposable
             }
             finally
             {
+                _activeTransfers.TryRemove(transferId, out _);
                 _server.ReleasePassivePort(usedPort);
             }
         }
@@ -1354,7 +1595,9 @@ public sealed class OpenFtpServer : IDisposable
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), cfg, _authenticatedUser!);
             if (!resolved.IsValid || resolved.IsVirtualRoot)
             {
-                await SendAsync("550 Invalid share or target path.");
+                var err = string.IsNullOrWhiteSpace(resolved.ErrorMessage) ? "Invalid share or target path." : resolved.ErrorMessage;
+                _server._logger.LogWarning("[FILE] [FTP] Upload rejected for '{Path}' (user {User}): {Reason}", arg, _authenticatedUser, err);
+                await SendAsync($"550 {err}");
                 return;
             }
 
@@ -1364,10 +1607,26 @@ public sealed class OpenFtpServer : IDisposable
                 return;
             }
 
+            if (IsProtectedTrashTarget(resolved))
+            {
+                await SendAsync("550 Access denied: _Trash cannot be modified remotely.");
+                return;
+            }
+
             if (cfg.Server.MinFreeDiskGb > 0 && IsLowDisk(resolved.Share!.LocalPath, cfg.Server.MinFreeDiskGb))
             {
                 await SendAsync("552 Requested file action aborted. Insufficient storage space on host drive.");
                 return;
+            }
+
+            if (resolved.Share!.QuotaGb > 0 && _server._storageService is not null)
+            {
+                long maxQuota = resolved.Share.QuotaGb * 1024L * 1024L * 1024L;
+                if (_server._storageService.GetUsedBytes(resolved.Share.Name) >= maxQuota)
+                {
+                    await SendAsync("552 Requested file action aborted. Share folder quota exceeded.");
+                    return;
+                }
             }
 
             var parentDir = Path.GetDirectoryName(resolved.LocalPath!);
@@ -1379,6 +1638,10 @@ public sealed class OpenFtpServer : IDisposable
 
             long offset = _restartOffset;
             _restartOffset = 0;
+
+            var displayPath = ToDisplayPath(resolved.VirtualPath);
+            int transferId = Interlocked.Increment(ref _nextTransferId);
+            _activeTransfers[transferId] = (displayPath, "Write", DateTimeOffset.UtcNow);
 
             await SendAsync("150 Ok to send data.");
             var (dataClient, usedPort) = await OpenDataClientAsync(ct);
@@ -1408,13 +1671,26 @@ public sealed class OpenFtpServer : IDisposable
                     int read;
                     while ((read = await dataStream.ReadAsync(buffer, ct)) > 0)
                     {
+                        if (resolved.Share!.QuotaGb > 0 && _server._storageService is not null)
+                        {
+                            long maxQuota = resolved.Share.QuotaGb * 1024L * 1024L * 1024L;
+                            if (_server._storageService.GetUsedBytes(resolved.Share.Name) + read > maxQuota)
+                            {
+                                throw new IOException("Share folder quota exceeded.");
+                            }
+                        }
+
                         await file.WriteAsync(buffer.AsMemory(0, read), ct);
                         _server._transferStats.AddWritten(read);
+                        _server._storageService?.AddBytesDelta(resolved.Share!.Name, read);
+                        _server._onTransferActivity?.Invoke();
                     }
                 }
 
                 _server._onUserAuthenticated(_authenticatedUser!);
-                _server._logger.LogInformation("[FILE] [FTP] FILE_CREATED {VirtualPath} by {User} from {Remote}", resolved.VirtualPath, _authenticatedUser, _remoteLabel);
+                LastActivityUtc = DateTimeOffset.UtcNow;
+                _server._accessTracker.RecordImmediateAccess(SessionKey, displayPath, "Write");
+                _server._logger.LogInformation("[FILE] [{Proto}] FILE_CREATED {DisplayPath} by {User}", _isEncryptedControl ? "FTPS" : "FTP", displayPath, _authenticatedUser);
                 await SendAsync("226 Transfer complete.");
             }
             catch (Exception ex)
@@ -1424,6 +1700,7 @@ public sealed class OpenFtpServer : IDisposable
             }
             finally
             {
+                _activeTransfers.TryRemove(transferId, out _);
                 _server.ReleasePassivePort(usedPort);
             }
         }
@@ -1443,6 +1720,18 @@ public sealed class OpenFtpServer : IDisposable
             }
         }
 
+        private static string GetShareRelativePath(string virtualPath)
+        {
+            var relPath = (virtualPath ?? string.Empty).TrimStart('/');
+            int slash = relPath.IndexOf('/');
+            return slash >= 0 ? relPath[(slash + 1)..] : string.Empty;
+        }
+
+        private static bool IsProtectedTrashTarget(ResolvedPath resolved) =>
+            resolved.Share is not null &&
+            resolved.Share.EnableRecycleBin &&
+            ShareStorageService.IsInsideTrash(GetShareRelativePath(resolved.VirtualPath));
+
         private async Task HandleDeleteFileAsync(string arg)
         {
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
@@ -1452,15 +1741,45 @@ public sealed class OpenFtpServer : IDisposable
                 return;
             }
 
+            if (IsProtectedTrashTarget(resolved))
+            {
+                await SendAsync("550 Access denied: _Trash files can only be deleted on the host PC.");
+                return;
+            }
+
             if (!File.Exists(resolved.LocalPath))
             {
                 await SendAsync("550 File not found.");
                 return;
             }
 
+            long deletedLen = 0;
+            try { deletedLen = new FileInfo(resolved.LocalPath!).Length; } catch { }
+
+            if (resolved.Share!.EnableRecycleBin && _server._storageService is not null)
+            {
+                var shareRel = GetShareRelativePath(resolved.VirtualPath);
+                if (_server._storageService.TryMoveFileToTrash(resolved.Share.LocalPath, shareRel, out var trashRel))
+                {
+                    if (deletedLen > 0) _server._storageService.AddBytesDelta(resolved.Share.Name, -deletedLen);
+                    _server._onUserAuthenticated(_authenticatedUser!);
+                    LastActivityUtc = DateTimeOffset.UtcNow;
+                    var disp = ToDisplayPath(resolved.VirtualPath);
+                    _server._accessTracker.RecordImmediateAccess(SessionKey, disp, "Delete");
+                    _server._logger.LogInformation("[TRASH] [{Proto}] Moved {DisplayPath} -> \\{Share}\\{TrashRel} by {User}",
+                        _isEncryptedControl ? "FTPS" : "FTP", disp, resolved.Share.Name, trashRel, _authenticatedUser);
+                    await SendAsync("250 File moved to _Trash.");
+                    return;
+                }
+            }
+
             File.Delete(resolved.LocalPath!);
+            if (deletedLen > 0) _server._storageService?.AddBytesDelta(resolved.Share.Name, -deletedLen);
             _server._onUserAuthenticated(_authenticatedUser!);
-            _server._logger.LogInformation("[FILE] [FTP] FILE_DELETED {VirtualPath} by {User}", resolved.VirtualPath, _authenticatedUser);
+            LastActivityUtc = DateTimeOffset.UtcNow;
+            var delDisplay = ToDisplayPath(resolved.VirtualPath);
+            _server._accessTracker.RecordImmediateAccess(SessionKey, delDisplay, "Delete");
+            _server._logger.LogInformation("[FILE] [{Proto}] Deleted {DisplayPath} by {User}", _isEncryptedControl ? "FTPS" : "FTP", delDisplay, _authenticatedUser);
             await SendAsync("250 File deleted.");
         }
 
@@ -1469,7 +1788,16 @@ public sealed class OpenFtpServer : IDisposable
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
             if (!resolved.IsValid || resolved.IsVirtualRoot || !resolved.CanWrite)
             {
-                await SendAsync("550 Permission denied.");
+                var err = !resolved.CanWrite && resolved.IsValid ? "Permission denied." :
+                    (string.IsNullOrWhiteSpace(resolved.ErrorMessage) ? "Permission denied." : resolved.ErrorMessage);
+                _server._logger.LogWarning("[FILE] [FTP] Create folder rejected for '{Arg}' (user {User}): {Reason}", arg, _authenticatedUser, err);
+                await SendAsync($"550 {err}");
+                return;
+            }
+
+            if (IsProtectedTrashTarget(resolved))
+            {
+                await SendAsync("550 Access denied: _Trash cannot be modified remotely.");
                 return;
             }
 
@@ -1481,7 +1809,10 @@ public sealed class OpenFtpServer : IDisposable
 
             Directory.CreateDirectory(resolved.LocalPath!);
             _server._onUserAuthenticated(_authenticatedUser!);
-            _server._logger.LogInformation("[FILE] [FTP] DIR_CREATED {VirtualPath} by {User}", resolved.VirtualPath, _authenticatedUser);
+            LastActivityUtc = DateTimeOffset.UtcNow;
+            var dirDisp = ToDisplayPath(resolved.VirtualPath);
+            _server._accessTracker.RecordImmediateAccess(SessionKey, dirDisp, "Write");
+            _server._logger.LogInformation("[FILE] [{Proto}] Created folder {DisplayPath} by {User}", _isEncryptedControl ? "FTPS" : "FTP", dirDisp, _authenticatedUser);
             await SendAsync($"257 \"{resolved.VirtualPath}\" created.");
         }
 
@@ -1491,6 +1822,12 @@ public sealed class OpenFtpServer : IDisposable
             if (!resolved.IsValid || resolved.IsVirtualRoot || !resolved.CanWrite)
             {
                 await SendAsync("550 Permission denied.");
+                return;
+            }
+
+            if (IsProtectedTrashTarget(resolved))
+            {
+                await SendAsync("550 Access denied: _Trash directories can only be deleted on the host PC.");
                 return;
             }
 
@@ -1524,7 +1861,7 @@ public sealed class OpenFtpServer : IDisposable
         private async Task HandleRenameFromAsync(string arg)
         {
             var resolved = ResolveVirtualPath(CombineVirtualPath(_cwd, arg), _server._configProvider(), _authenticatedUser!);
-            if (!resolved.IsValid || resolved.IsVirtualRoot || !resolved.CanWrite ||
+            if (!resolved.IsValid || resolved.IsVirtualRoot || !resolved.CanWrite || IsProtectedTrashTarget(resolved) ||
                 (!File.Exists(resolved.LocalPath) && !Directory.Exists(resolved.LocalPath)))
             {
                 _renameFromLocalPath = string.Empty;
@@ -1572,7 +1909,10 @@ public sealed class OpenFtpServer : IDisposable
             }
 
             _server._onUserAuthenticated(_authenticatedUser!);
-            _server._logger.LogInformation("[FILE] [FTP] FILE_RENAMED {From} -> {To} by {User}", srcVirt, resolved.VirtualPath, _authenticatedUser);
+            LastActivityUtc = DateTimeOffset.UtcNow;
+            var toDisp = ToDisplayPath(resolved.VirtualPath);
+            _server._accessTracker.RecordImmediateAccess(SessionKey, toDisp, "Write");
+            _server._logger.LogInformation("[FILE] [{Proto}] Renamed {From} -> {To} by {User}", _isEncryptedControl ? "FTPS" : "FTP", ToDisplayPath(srcVirt), toDisp, _authenticatedUser);
             await SendAsync("250 Rename successful.");
         }
 

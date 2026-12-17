@@ -81,10 +81,28 @@ public static class UiLayoutPreferences
 
         if (left.HasValue && top.HasValue && virtualWidth > 0 && virtualHeight > 0)
         {
-            double maxLeft = virtualLeft + virtualWidth - Math.Min(w, 200);
-            double maxTop = virtualTop + virtualHeight - Math.Min(h, 120);
-            left = Math.Clamp(left.Value, virtualLeft - w + 200, maxLeft);
-            top = Math.Clamp(top.Value, virtualTop, maxTop);
+            // Ignore sentinel/disconnected-monitor off-screen coordinates (e.g. -32000 from minimized/tray state)
+            // so the window falls back cleanly to CenterScreen instead of opening off-screen.
+            bool completelyOffScreen =
+                left.Value <= -10000 ||
+                top.Value <= -10000 ||
+                left.Value + w < virtualLeft + 100 ||
+                left.Value > virtualLeft + virtualWidth - 100 ||
+                top.Value < virtualTop - 40 ||
+                top.Value > virtualTop + virtualHeight - 80;
+
+            if (completelyOffScreen)
+            {
+                left = null;
+                top = null;
+            }
+            else
+            {
+                double maxLeft = Math.Max(virtualLeft, virtualLeft + virtualWidth - w);
+                double maxTop = Math.Max(virtualTop, virtualTop + virtualHeight - h);
+                left = Math.Clamp(left.Value, virtualLeft, maxLeft);
+                top = Math.Clamp(top.Value, virtualTop, maxTop);
+            }
         }
 
         return new WindowBoundsPref(w, h, left, top, raw.IsMaximized);
@@ -94,13 +112,19 @@ public static class UiLayoutPreferences
     {
         try
         {
+            if (!window.IsVisible || window.WindowState == WindowState.Minimized)
+            {
+                return;
+            }
+
             var isMax = window.WindowState == WindowState.Maximized;
             var rect = window.WindowState == WindowState.Normal
                 ? new Rect(window.Left, window.Top, window.Width, window.Height)
                 : window.RestoreBounds;
 
             if (rect.Width < window.MinWidth || rect.Height < window.MinHeight ||
-                double.IsNaN(rect.Width) || double.IsNaN(rect.Height))
+                double.IsNaN(rect.Width) || double.IsNaN(rect.Height) ||
+                rect.Left <= -10000 || rect.Top <= -10000)
             {
                 return;
             }

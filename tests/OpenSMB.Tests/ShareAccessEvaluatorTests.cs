@@ -119,4 +119,22 @@ public sealed class ShareAccessEvaluatorTests
         Assert.False(ShareAccessEvaluator.IsAccessAllowed(share, "alice", groups: null, needsWrite: false));
         Assert.False(ShareAccessEvaluator.IsAccessAllowed(share, "alice", Array.Empty<GroupConfig>(), needsWrite: false));
     }
+
+    [Fact]
+    public void DisabledGroup_DoesNotGrantAccess()
+    {
+        var share = CustomShare();
+        share.ReadWriteGroups.Add("Editors");
+
+        var disabledEditors = new GroupConfig
+        {
+            Name = "Editors",
+            IsEnabled = false,
+            Members = { "alice", "bob" }
+        };
+
+        Assert.Equal(ShareAccessEvaluator.AccessLevel.None,
+            ShareAccessEvaluator.GetEffectiveAccess(share, "alice", new[] { disabledEditors }));
+        Assert.False(ShareAccessEvaluator.IsAccessAllowed(share, "alice", new[] { disabledEditors }, needsWrite: false));
+    }
 }

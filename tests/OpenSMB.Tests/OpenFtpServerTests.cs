@@ -307,4 +307,223 @@ public sealed class OpenFtpServerTests : IDisposable
         int lo = int.Parse(match.Groups[6].Value);
         return (hi << 8) | lo;
     }
+
+    [Fact]
+    public async Task OpenFtpServer_EnforcesPerShareQuota_AndSoftDeletesToTrashOnDele()
+    {
+        var storage = new ShareStorageService(NullLogger.Instance);
+        var share = new ShareConfig
+        {
+            Name = "CamUploads",
+            LocalPath = _rwShareDir,
+            AllowAllAuthenticatedRead = true,
+            AllowAllAuthenticatedWrite = true,
+            QuotaGb = 1,
+            EnableRecycleBin = true,
+            RecycleBinRetentionDays = 30
+        };
+        var cfg = new AppConfig
+        {
+            Server = new ServerSettings
+            {
+                EnableFtpServer = true,
+                FtpPort = 0,
+                FtpPassivePortStart = 51180,
+                FtpPassivePortEnd = 51190,
+                RequireFtps = false,
+                EnableAutoBan = false
+            },
+            Users = { new UserConfig { Username = "ftpuser", Password = "FtpPass!1", IsEnabled = true } },
+            Shares = { share }
+        };
+
+        using var ftp = new OpenFtpServer(
+            () => cfg,
+            new TransferStats(),
+            new BruteForceTracker(),
+            _ => { },
+            NullLogger.Instance,
+            storageService: storage);
+        var (started, msg) = ftp.Start(IPAddress.Loopback, 0, 51180, 51190);
+        Assert.True(started, msg);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, ftp.Port);
+        using var stream = client.GetStream();
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\r\n" };
+
+        Assert.StartsWith("220 ", await reader.ReadLineAsync());
+        await writer.WriteLineAsync("USER ftpuser");
+        Assert.StartsWith("331 ", await reader.ReadLineAsync());
+        await writer.WriteLineAsync("PASS FtpPass!1");
+        Assert.StartsWith("230 ", await reader.ReadLineAsync());
+
+        // 1. Seed a file so we can test DELE soft-delete into _Trash
+        File.WriteAllText(Path.Combine(_rwShareDir, "clip.txt"), "camera-frame-001");
+        await writer.WriteLineAsync("CWD /CamUploads");
+        Assert.StartsWith("250 ", await reader.ReadLineAsync());
+        await writer.WriteLineAsync("DELE clip.txt");
+        Assert.StartsWith("250 ", await reader.ReadLineAsync());
+
+        Assert.False(File.Exists(Path.Combine(_rwShareDir, "clip.txt")));
+        var trashed = Directory.GetFiles(Path.Combine(_rwShareDir, "_Trash"), "clip.txt", SearchOption.AllDirectories);
+        Assert.Single(trashed);
+
+        // Deleting or entering _Trash directly via FTP must be denied & hidden from LIST (host PC only)
+        var trashVirtRel = Path.GetRelativePath(_rwShareDir, trashed[0]).Replace('\\', '/');
+        await writer.WriteLineAsync($"DELE /CamUploads/{trashVirtRel}");
+        Assert.StartsWith("550 ", await reader.ReadLineAsync());
+        await writer.WriteLineAsync("CWD /CamUploads/_Trash");
+        Assert.StartsWith("550 ", await reader.ReadLineAsync());
+        await writer.WriteLineAsync("PASV");
+        int listPasv = ParsePasvPort((await reader.ReadLineAsync())!);
+        using (var listTcp = new TcpClient())
+        {
+            await listTcp.ConnectAsync(IPAddress.Loopback, listPasv);
+            await writer.WriteLineAsync("NLST /CamUploads");
+            Assert.StartsWith("150 ", await reader.ReadLineAsync());
+            using var lr = new StreamReader(listTcp.GetStream(), Encoding.UTF8);
+            var nlst = await lr.ReadToEndAsync();
+            Assert.DoesNotContain("_Trash", nlst, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith("226 ", await reader.ReadLineAsync());
+        }
+        Assert.True(File.Exists(trashed[0]));
+
+        // IPv4-mapped IPv6 endpoints are normalized cleanly without ::ffff: wrapper
+        var mapped = OpenFtpServer.NormalizeEndPoint(new IPEndPoint(IPAddress.Parse("::ffff:192.168.7.6"), 46994));
+        Assert.NotNull(mapped);
+        Assert.Equal("192.168.7.6:46994", mapped!.ToString());
+
+        // 2. When used bytes reach 1 GB quota, STOR is rejected with 552
+        storage.AddBytesDelta("CamUploads", 1024L * 1024L * 1024L);
+        await writer.WriteLineAsync("STOR blocked.txt");
+        var quotaResp = await reader.ReadLineAsync();
+        Assert.NotNull(quotaResp);
+        Assert.StartsWith("552 ", quotaResp);
+        Assert.False(File.Exists(Path.Combine(_rwShareDir, "blocked.txt")));
+
+        await writer.WriteLineAsync("QUIT");
+        Assert.StartsWith("221 ", await reader.ReadLineAsync());
+    }
+
+    [Fact]
+    public async Task OpenFtpServer_AllowsCameraDirectRootMkdAndStor_WithSingleWritableShareAndDefaultShare()
+    {
+        var secondRwDir = Path.Combine(_tempDir, "SecondWritable");
+        Directory.CreateDirectory(secondRwDir);
+
+        var cfg = new AppConfig
+        {
+            Server = new ServerSettings
+            {
+                EnableFtpServer = true,
+                FtpPort = 0,
+                FtpPassivePortStart = 51191,
+                FtpPassivePortEnd = 51199,
+                EnableAutoBan = false,
+                FtpDefaultShare = ""
+            },
+            Users = { new UserConfig { Username = "admin", Password = "CamPass!1", IsEnabled = true } },
+            Shares =
+            {
+                // 1 writable share + 2 read-only shares (matches Hikvision camera setup)
+                new ShareConfig { Name = "CamUploads", LocalPath = _rwShareDir, AllowAllAuthenticatedRead = true, AllowAllAuthenticatedWrite = true },
+                new ShareConfig { Name = "ReadOnly1", LocalPath = _roShareDir, AllowAllAuthenticatedRead = true, AllowAllAuthenticatedWrite = false },
+                new ShareConfig { Name = "ReadOnly2", LocalPath = _roShareDir, AllowAllAuthenticatedRead = true, AllowAllAuthenticatedWrite = false }
+            }
+        };
+
+        using var ftp = new OpenFtpServer(() => cfg, new TransferStats(), new BruteForceTracker(), _ => { }, NullLogger.Instance);
+        var (started, msg) = ftp.Start(IPAddress.Loopback, 0, 51191, 51199);
+        Assert.True(started, msg);
+
+        using (var client = new TcpClient())
+        {
+            await client.ConnectAsync(IPAddress.Loopback, ftp.Port);
+            using var stream = client.GetStream();
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\r\n" };
+
+            Assert.StartsWith("220 ", await reader.ReadLineAsync());
+            await writer.WriteLineAsync("USER admin");
+            Assert.StartsWith("331 ", await reader.ReadLineAsync());
+            await writer.WriteLineAsync("PASS CamPass!1");
+            Assert.StartsWith("230 ", await reader.ReadLineAsync());
+
+            // Camera stays at "/" and tests MKD + CWD + STOR + DELE + RMD directly in "/"
+            await writer.WriteLineAsync("MKD hik_test_dir");
+            Assert.StartsWith("257 ", await reader.ReadLineAsync());
+            Assert.True(Directory.Exists(Path.Combine(_rwShareDir, "hik_test_dir")));
+
+            await writer.WriteLineAsync("CWD hik_test_dir");
+            Assert.StartsWith("250 ", await reader.ReadLineAsync());
+
+            await writer.WriteLineAsync("PASV");
+            int pasvPort = ParsePasvPort((await reader.ReadLineAsync())!);
+            using (var dataTcp = new TcpClient())
+            {
+                await dataTcp.ConnectAsync(IPAddress.Loopback, pasvPort);
+                await writer.WriteLineAsync("STOR cam_probe.jpg");
+                Assert.StartsWith("150 ", await reader.ReadLineAsync());
+                await dataTcp.GetStream().WriteAsync("JPEG_TEST"u8.ToArray());
+            }
+            Assert.StartsWith("226 ", await reader.ReadLineAsync());
+            Assert.Equal("JPEG_TEST", File.ReadAllText(Path.Combine(_rwShareDir, "hik_test_dir", "cam_probe.jpg")));
+
+            await writer.WriteLineAsync("DELE cam_probe.jpg");
+            Assert.StartsWith("250 ", await reader.ReadLineAsync());
+            await writer.WriteLineAsync("CDUP");
+            Assert.StartsWith("250 ", await reader.ReadLineAsync());
+            await writer.WriteLineAsync("RMD hik_test_dir");
+            Assert.StartsWith("250 ", await reader.ReadLineAsync());
+            Assert.False(Directory.Exists(Path.Combine(_rwShareDir, "hik_test_dir")));
+
+            // Adding a 2nd writable share with Auto ("") blocks ambiguous root MKD;
+            // setting FtpDefaultShare = "SecondWritable" routes root MKD there cleanly.
+            await writer.WriteLineAsync("CWD /");
+            Assert.StartsWith("250 ", await reader.ReadLineAsync());
+
+            cfg.Shares.Add(new ShareConfig
+            {
+                Name = "SecondWritable",
+                LocalPath = secondRwDir,
+                AllowAllAuthenticatedRead = true,
+                AllowAllAuthenticatedWrite = true
+            });
+
+            await writer.WriteLineAsync("MKD ambiguous_dir");
+            Assert.StartsWith("550 ", await reader.ReadLineAsync());
+
+            cfg.Server.FtpDefaultShare = "SecondWritable";
+            await writer.WriteLineAsync("MKD routed_dir");
+            Assert.StartsWith("257 ", await reader.ReadLineAsync());
+            Assert.True(Directory.Exists(Path.Combine(secondRwDir, "routed_dir")));
+
+            // Open a 2nd parallel FTP worker socket from the same IP & user -> must merge into 1 session
+            using var secondClient = new TcpClient();
+            await secondClient.ConnectAsync(IPAddress.Loopback, ftp.Port);
+            using var secondStream = secondClient.GetStream();
+            using var r2 = new StreamReader(secondStream, Encoding.UTF8);
+            using var w2 = new StreamWriter(secondStream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\r\n" };
+            Assert.StartsWith("220 ", await r2.ReadLineAsync());
+            await w2.WriteLineAsync("USER admin");
+            Assert.StartsWith("331 ", await r2.ReadLineAsync());
+            await w2.WriteLineAsync("PASS CamPass!1");
+            Assert.StartsWith("230 ", await r2.ReadLineAsync());
+
+            // Verify both FTP page snapshots and unified ActiveSessionDto merge to 1 session & track activity
+            Assert.Single(ftp.GetSessionSnapshots());
+            var unified = ftp.GetActiveSessionDtos();
+            Assert.Single(unified);
+            Assert.Equal("admin", unified[0].Username);
+            Assert.Equal("FTP", unified[0].Dialect);
+            Assert.Contains(unified[0].RecentFiles, r => r.Path.Contains("routed_dir", StringComparison.OrdinalIgnoreCase));
+
+            // Admin disconnect closes ALL worker sockets for that client IP
+            Assert.True(ftp.DisconnectSessionByEndPoint(unified[0].ClientEndPoint));
+            await Task.Delay(50);
+            Assert.Empty(ftp.GetSessionSnapshots());
+        }
+    }
 }

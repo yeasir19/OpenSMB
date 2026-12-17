@@ -2,6 +2,33 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.6.0] - 2026-12-17
+
+### Added
+- **Dual 32-bit (`win-x86`) & 64-bit (`win-x64`) Support & Smart Architecture Updater:**
+  - Builds and publishes native `win-x64` and `win-x86` Full (self-contained `.NET 8`) and Slim installers (`OpenSMB-Setup-x64.exe`, `OpenSMB-Setup-x64-Slim.exe`, `OpenSMB-Setup-x86.exe`, `OpenSMB-Setup-x86-Slim.exe`) via `Build-Installer.ps1` and GitHub Release matrix.
+  - Updated `GitHubUpdaterService` with architecture-matching asset selection (`Environment.Is64BitOperatingSystem`) and SemVer pre-release comparison so beta builds automatically upgrade to stable `v1.6.0`.
+- **Per-Share Quotas, Client-Hidden `_Trash` Recycle Bin & Disk Health (`ShareStorageService`, `DiskHealthInspector`):**
+  - Added optional per-share GB quota caps (`QuotaGb`) enforced across both SMB and FTP uploads (`STATUS_DISK_FULL` / FTP `552`).
+  - Added per-share **Recycle Bin** protection (`EnableRecycleBin`, `RecycleBinRetentionDays`) moving deleted SMB & FTP files into `<share>\_Trash\yyyy-MM-dd\` with scheduled retention auto-cleanup, formatted cleanly as `Off` / `On (30d)` / `On (Forever)` in **Shared Folders**, and completely **hidden/blocked** from remote SMB & FTP clients (host-PC manageable only).
+  - Added live drive capacity bars and WMI physical disk health telemetry (`Win32_DiskDrive`) inside **Shared Folders**.
+- **Transfer Sleep Prevention Guard (`SleepPreventionGuard`) & IoT Direct FTP Upload (`OpenFtpServer`):**
+  - Added **Prevent PC Sleep** toggle inside **Server Settings -> General & Updates** using `SetThreadExecutionState` while active SMB or FTP sessions/transfers are running.
+  - Added **IoT Devices & Direct FTP Upload** card inside **FTP** with 1-click `+ Setup IoT Folder...` (pre-enabling `_Trash` retention) and **FtpDefaultShare** fallback so IP cameras, NVRs, and scanners uploading directly to `/` or creating directories in `/` write cleanly without hardcoding share paths.
+- **Unified SMB + FTP/FTPS Sessions, Group Active Toggle & Polar.sh Sponsor Support:**
+  - Merged FTP and FTPS clients into **Connected Devices** and **User Activity** with accurate `SMB` / `FTP` / `FTPS` protocol badges and stripped `::ffff:` IPv4-mapped prefixes; single-client FTP worker connections merge by client IP + username (just like SMB) and suppress noisy socket-probe spam in activity logs.
+  - Added clickable **Active** toggle column in **Groups** (`GroupConfig.IsEnabled`), **Block** / **Disconnect** / right-click **View Session Details** actions in **Connected FTP / FTPS Clients**, and optional checkbox dialog on interactive uninstall (`Keep user data` vs deleting settings & logs; WinGet/silent uninstalls always preserve user data).
+  - Activated live **Polar.sh** sponsor checkout on **About** and via `.github/FUNDING.yml`.
+
+### Changed
+- **Compact Dashboard, Sessions Search & UI Polish:**
+  - Merged throughput metrics directly into the **Live Disk Activity** header strip, unified **Quick Connect** + **How Other PCs Connect** into one card, added a live search box in **Connected Devices**, removed **Open Logs Folder** from **Logs**, fixed header bolding/alignments (`Left`/`Center`) across all 5 DataGrids, and allowed clicking empty space inside DataGrids to clear row selection.
+  - Set default FTP passive port range to `50000–50099` (100 ports), opened FTP links directly with `explorer.exe`, and replaced the **FTP** Quick Guide/QR panel with live **Connected FTP / FTPS Clients**.
+
+### Fixed
+- **Multi-Monitor / Update Window Position Recovery (`UiLayoutPreferences`):**
+  - Prevented `-32000` minimized or disconnected monitor coordinates from trapping the window off-screen on relaunch or upgrade; falls back cleanly to `CenterScreen`.
+
 ## [v1.5.9] - 2026-12-15
 
 ### Added

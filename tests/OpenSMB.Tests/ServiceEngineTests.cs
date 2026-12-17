@@ -440,4 +440,190 @@ public sealed class ServiceEngineTests : IDisposable
         var s5 = tracker.ReconcileAndSnapshot(sessKey, Array.Empty<(string, string, DateTimeOffset)>(), t0.AddSeconds(30));
         Assert.Empty(s5);
     }
+
+    [Fact]
+    public void ShareStorageService_TracksSizesSoftDeletesAndPurgesExpiredTrash()
+    {
+        var shareRoot = Path.Combine(_tempDir, "TrashShare");
+        var docsDir = Path.Combine(shareRoot, "Docs");
+        Directory.CreateDirectory(docsDir);
+
+        var filePath = Path.Combine(docsDir, "report.txt");
+        File.WriteAllText(filePath, "important content");
+
+        var trashKeep = Path.Combine(shareRoot, "_Trash", "2026-12-01", "keep.txt");
+        var trashOld = Path.Combine(shareRoot, "_Trash", "2026-10-01", "old.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(trashKeep)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(trashOld)!);
+        File.WriteAllText(trashKeep, new string('k', 500));
+        File.WriteAllText(trashOld, new string('o', 500));
+
+        var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(trashKeep, now.AddDays(-5));
+        File.SetLastWriteTimeUtc(trashOld, now.AddDays(-45));
+
+        // ComputeShareUsedBytes excludes _Trash
+        Assert.Equal(new FileInfo(filePath).Length, ShareStorageService.ComputeShareUsedBytes(shareRoot));
+        Assert.True(ShareStorageService.IsInsideTrash(@"_Trash\2026-12-01\keep.txt"));
+        Assert.False(ShareStorageService.IsInsideTrash(@"Docs\report.txt"));
+
+        var svc = new ShareStorageService(NullLogger.Instance);
+        Assert.False(svc.TryMoveFileToTrash(shareRoot, @"_Trash\2026-12-01\keep.txt", out _));
+        Assert.True(svc.TryMoveFileToTrash(shareRoot, @"Docs\report.txt", out var movedRel));
+        Assert.False(File.Exists(filePath));
+        Assert.NotNull(movedRel);
+        Assert.True(File.Exists(Path.Combine(shareRoot, movedRel!)));
+
+        int purged = svc.PurgeExpiredTrash(new[]
+        {
+            new ShareConfig
+            {
+                Name = "TrashShare",
+                LocalPath = shareRoot,
+                EnableRecycleBin = true,
+                RecycleBinRetentionDays = 30
+            }
+        }, now);
+
+        Assert.Equal(1, purged);
+        Assert.False(File.Exists(trashOld));
+        Assert.True(File.Exists(trashKeep));
+    }
+
+    [Fact]
+    public void ObservableFileStore_EnforcesPerShareQuotaAndSoftDeleteToTrash()
+    {
+        var root = Path.Combine(_tempDir, "QuotaTrashSmb");
+        Directory.CreateDirectory(root);
+        var storage = new ShareStorageService(NullLogger.Instance);
+        long quotaBytes = 100;
+        bool recycleEnabled = true;
+
+        var inner = new NTDirectoryFileSystem(root);
+        var store = new ObservableFileStore(
+            "QuotaTrashSmb",
+            root,
+            inner,
+            new TransferStats(),
+            minFreeDiskBytesProvider: null,
+            NullLogger.Instance,
+            onFileAccessed: null,
+            storageService: storage,
+            maxShareQuotaBytesProvider: () => quotaBytes,
+            recycleBinEnabledProvider: () => recycleEnabled);
+
+        var sec = new SecurityContext("alice", "WORKGROUP", null, null, null);
+
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var h1,
+            out _,
+            "small.bin",
+            AccessMask.GENERIC_READ | AccessMask.GENERIC_WRITE | AccessMask.DELETE,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write | ShareAccess.Delete,
+            CreateDisposition.FILE_OVERWRITE_IF,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.WriteFile(out _, h1, 0, new byte[40]));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(h1));
+        Assert.True(storage.GetUsedBytes("QuotaTrashSmb") >= 40);
+
+        // Over-quota write returns STATUS_DISK_FULL
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var h2,
+            out _,
+            "toobig.bin",
+            AccessMask.GENERIC_READ | AccessMask.GENERIC_WRITE,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OVERWRITE_IF,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_DISK_FULL, store.WriteFile(out _, h2, 0, new byte[120]));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(h2));
+
+        // Soft-delete small.bin via FileDispositionInformation -> moves into _Trash on CloseFile
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hDel,
+            out _,
+            "small.bin",
+            AccessMask.DELETE,
+            FileAttributes.Normal,
+            ShareAccess.Delete,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetFileInformation(hDel, new FileDispositionInformation { DeletePending = true }));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hDel));
+
+        Assert.False(File.Exists(Path.Combine(root, "small.bin")));
+        var trashed = Directory.GetFiles(Path.Combine(root, "_Trash"), "small.bin", SearchOption.AllDirectories);
+        Assert.Single(trashed);
+
+        // Remote SMB clients cannot see _Trash in directory listing or open/delete inside _Trash (host PC only)
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hRoot,
+            out _,
+            "",
+            AccessMask.GENERIC_READ,
+            FileAttributes.Directory,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.QueryDirectory(out var rootEntries, hRoot, "*", FileInformationClass.FileDirectoryInformation));
+        Assert.DoesNotContain(rootEntries, e => e is FileDirectoryInformation f && string.Equals(f.FileName, "_Trash", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hRoot));
+
+        var trashRel = Path.GetRelativePath(root, trashed[0]);
+        Assert.Equal(NTStatus.STATUS_OBJECT_NAME_NOT_FOUND, store.CreateFile(
+            out _,
+            out _,
+            trashRel,
+            AccessMask.DELETE,
+            FileAttributes.Normal,
+            ShareAccess.Delete,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE | CreateOptions.FILE_DELETE_ON_CLOSE,
+            sec));
+
+        Assert.Equal(NTStatus.STATUS_OBJECT_NAME_NOT_FOUND, store.CreateFile(
+            out _,
+            out _,
+            trashRel,
+            AccessMask.GENERIC_READ,
+            FileAttributes.Normal,
+            ShareAccess.Read,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.True(File.Exists(trashed[0]));
+    }
+
+    [Fact]
+    public void SleepPreventionGuard_TogglesExecutionStateFlagsCleanly()
+    {
+        var recordedFlags = new List<uint>();
+        using var activeSignal = new ManualResetEventSlim(false);
+        using var idleSignal = new ManualResetEventSlim(false);
+
+        using (var guard = new SleepPreventionGuard(NullLogger.Instance, flags =>
+        {
+            lock (recordedFlags)
+            {
+                recordedFlags.Add(flags);
+            }
+            if ((flags & 0x00000001u) != 0) activeSignal.Set();
+            else idleSignal.Set();
+            return 0x80000000u;
+        }))
+        {
+            guard.Update(true);
+            Assert.True(activeSignal.Wait(TimeSpan.FromSeconds(3)));
+            guard.Update(false);
+            Assert.True(idleSignal.Wait(TimeSpan.FromSeconds(3)));
+        }
+
+        Assert.Equal(new uint[] { 0x80000001u, 0x80000000u }, recordedFlags);
+    }
 }

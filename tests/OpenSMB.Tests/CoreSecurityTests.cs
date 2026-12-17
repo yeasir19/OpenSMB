@@ -385,13 +385,14 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.False(cfg.Server.EnableFtpServer);
         Assert.Equal(21, cfg.Server.FtpPort);
         Assert.Equal(50000, cfg.Server.FtpPassivePortStart);
-        Assert.Equal(50100, cfg.Server.FtpPassivePortEnd);
+        Assert.Equal(50099, cfg.Server.FtpPassivePortEnd);
 
         cfg.Server.EnableFtpServer = true;
         cfg.Server.FtpPort = 2121;
         cfg.Server.FtpPassivePortStart = 52000;
         cfg.Server.FtpPassivePortEnd = 51000; // invalid End < Start -> clamped up to 52000
         cfg.Server.RequireFtps = true;
+        cfg.Server.FtpDefaultShare = "  CamUploads  ";
         cfg.Server.EnableSilentAutoUpdate = true;
         cfg.Server.AutoUpdateHour = 14;
         cfg.Server.AutoUpdateMinute = 45;
@@ -402,6 +403,7 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.Equal(52000, saved.Server.FtpPassivePortStart);
         Assert.Equal(52000, saved.Server.FtpPassivePortEnd);
         Assert.True(saved.Server.RequireFtps);
+        Assert.Equal("CamUploads", saved.Server.FtpDefaultShare);
         Assert.True(saved.Server.EnableSilentAutoUpdate);
         Assert.Equal(14, saved.Server.AutoUpdateHour);
         Assert.Equal(45, saved.Server.AutoUpdateMinute);
@@ -410,6 +412,7 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.True(reloaded.Server.EnableFtpServer);
         Assert.Equal(2121, reloaded.Server.FtpPort);
         Assert.True(reloaded.Server.RequireFtps);
+        Assert.Equal("CamUploads", reloaded.Server.FtpDefaultShare);
         Assert.True(reloaded.Server.EnableSilentAutoUpdate);
         Assert.Equal(14, reloaded.Server.AutoUpdateHour);
         Assert.Equal(45, reloaded.Server.AutoUpdateMinute);
@@ -420,8 +423,65 @@ public sealed class CoreSecurityTests : IDisposable
         Assert.Equal(52000, clientCopy.Server.FtpPassivePortStart);
         Assert.Equal(52000, clientCopy.Server.FtpPassivePortEnd);
         Assert.True(clientCopy.Server.RequireFtps);
+        Assert.Equal("CamUploads", clientCopy.Server.FtpDefaultShare);
         Assert.True(clientCopy.Server.EnableSilentAutoUpdate);
         Assert.Equal(14, clientCopy.Server.AutoUpdateHour);
         Assert.Equal(45, clientCopy.Server.AutoUpdateMinute);
+    }
+
+    [Fact]
+    public void ConfigStore_PersistsSleepGuardShareQuotaAndRecycleBin()
+    {
+        var path = Path.Combine(_tempDir, "v16-config.json");
+        var store = new ConfigStore(path);
+        var cfg = store.LoadOrCreateDefault();
+        Assert.False(cfg.Server.PreventSleepDuringTransfers);
+
+        cfg.Server.PreventSleepDuringTransfers = true;
+        cfg.Shares.Add(new ShareConfig
+        {
+            Name = "Media",
+            LocalPath = Path.Combine(_tempDir, "Media"),
+            QuotaGb = 25,
+            EnableRecycleBin = true,
+            RecycleBinRetentionDays = 14
+        });
+        cfg.Shares.Add(new ShareConfig
+        {
+            Name = "Normalized",
+            LocalPath = Path.Combine(_tempDir, "Normalized"),
+            QuotaGb = -5,
+            EnableRecycleBin = true,
+            RecycleBinRetentionDays = -1
+        });
+        cfg.Shares.Add(new ShareConfig
+        {
+            Name = "ClampedHigh",
+            LocalPath = Path.Combine(_tempDir, "ClampedHigh"),
+            QuotaGb = 10,
+            EnableRecycleBin = true,
+            RecycleBinRetentionDays = 5000
+        });
+
+        var saved = store.Save(cfg);
+        Assert.True(saved.Server.PreventSleepDuringTransfers);
+        Assert.Equal(25, saved.Shares[0].QuotaGb);
+        Assert.True(saved.Shares[0].EnableRecycleBin);
+        Assert.Equal(14, saved.Shares[0].RecycleBinRetentionDays);
+        Assert.Equal(0, saved.Shares[1].QuotaGb);
+        Assert.Equal(0, saved.Shares[1].RecycleBinRetentionDays);
+        Assert.Equal(3650, saved.Shares[2].RecycleBinRetentionDays);
+
+        var reloaded = new ConfigStore(path).LoadOrCreateDefault();
+        Assert.True(reloaded.Server.PreventSleepDuringTransfers);
+        Assert.Equal(25, reloaded.Shares[0].QuotaGb);
+        Assert.True(reloaded.Shares[0].EnableRecycleBin);
+        Assert.Equal(14, reloaded.Shares[0].RecycleBinRetentionDays);
+
+        var clientCopy = ConfigStore.SanitizeForClient(reloaded);
+        Assert.True(clientCopy.Server.PreventSleepDuringTransfers);
+        Assert.Equal(25, clientCopy.Shares[0].QuotaGb);
+        Assert.True(clientCopy.Shares[0].EnableRecycleBin);
+        Assert.Equal(14, clientCopy.Shares[0].RecycleBinRetentionDays);
     }
 }

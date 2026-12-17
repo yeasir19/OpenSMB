@@ -70,9 +70,9 @@ public sealed class UpdaterTests
         Assert.Equal(1.5, restored[1].Value);
         Assert.Equal(System.Windows.Controls.DataGridLengthUnitType.Star, restored[1].UnitType);
 
-        // Window larger or off-screen gets clamped safely inside virtual screen
-        var clamped = UiLayoutPreferences.ClampWindowBounds(
-            new WindowBoundsPref(500, 400, 99999, -500, true),
+        // Partially clipped near screen edge gets clamped completely inside visible virtual screen
+        var partialEdge = UiLayoutPreferences.ClampWindowBounds(
+            new WindowBoundsPref(500, 400, 1500, 800, true),
             minWidth: 980,
             minHeight: 660,
             virtualLeft: 0,
@@ -80,11 +80,24 @@ public sealed class UpdaterTests
             virtualWidth: 1920,
             virtualHeight: 1080);
 
-        Assert.Equal(980, clamped.Width);
-        Assert.Equal(660, clamped.Height);
-        Assert.InRange(clamped.Left!.Value, -780, 1720);
-        Assert.InRange(clamped.Top!.Value, 0, 960);
-        Assert.True(clamped.IsMaximized);
+        Assert.Equal(980, partialEdge.Width);
+        Assert.Equal(660, partialEdge.Height);
+        Assert.Equal(940, partialEdge.Left!.Value);
+        Assert.Equal(420, partialEdge.Top!.Value);
+        Assert.True(partialEdge.IsMaximized);
+
+        // Sentinel / disconnected-monitor off-screen coordinates reset to null (CenterScreen fallback)
+        var offScreen = UiLayoutPreferences.ClampWindowBounds(
+            new WindowBoundsPref(1160, 750, -32000, -32000, false),
+            minWidth: 980,
+            minHeight: 660,
+            virtualLeft: 0,
+            virtualTop: 0,
+            virtualWidth: 1920,
+            virtualHeight: 1080);
+
+        Assert.Null(offScreen.Left);
+        Assert.Null(offScreen.Top);
     }
 
     [Fact]
@@ -157,6 +170,16 @@ public sealed class UpdaterTests
                     Assert.Single(extendedGrid.SelectedItems);
                     Assert.Equal("charlie", extendedGrid.SelectedItem);
                     Assert.False(eRow1.IsSelected);
+
+                    // Left-clicking inside a row preserves selection; clicking empty DataGrid whitespace deselects
+                    singleGrid.SelectedItem = "bob";
+                    OpenSMB.UI.MainWindow.ApplyLeftClickEmptyDeselect(singleGrid, sRow1);
+                    Assert.Equal("bob", singleGrid.SelectedItem);
+                    OpenSMB.UI.MainWindow.ApplyLeftClickEmptyDeselect(singleGrid, singleGrid);
+                    Assert.Null(singleGrid.SelectedItem);
+
+                    OpenSMB.UI.MainWindow.ApplyLeftClickEmptyDeselect(extendedGrid, extendedGrid);
+                    Assert.Empty(extendedGrid.SelectedItems);
                 }
                 finally
                 {
@@ -248,14 +271,15 @@ public sealed class UpdaterTests
     }
 
     [Fact]
-    public void BuildOpenFileRows_HidesAncestorRootPaths_AndKeepsIndependentOpenFolders()
+    public void BuildOpenFileRows_HidesAncestorRootPaths_AndMapsSmbFtpFtpsProtocols()
     {
         var now = DateTimeOffset.UtcNow;
-        var session = new ActiveSessionDto
+        var smbSession = new ActiveSessionDto
         {
             ClientEndPoint = "192.168.1.50:54321",
             Username = "alice",
             MachineName = "ALICE-PC",
+            Dialect = "SMB30",
             RecentFiles =
             {
                 new SessionFileAccessDto { Path = @"\Media", Access = "Read", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now },
@@ -266,9 +290,94 @@ public sealed class UpdaterTests
             }
         };
 
-        var rows = MainWindow.BuildOpenFileRows(new List<ActiveSessionDto> { session }, includeClosed: false);
-        var paths = rows.Select(r => r.DisplayPath).OrderBy(p => p).ToList();
+        var ftpSession = new ActiveSessionDto
+        {
+            ClientEndPoint = "192.168.1.80:60001",
+            Username = "cam1",
+            MachineName = "FTP Client",
+            Dialect = "FTP",
+            RecentFiles =
+            {
+                new SessionFileAccessDto { Path = @"\Camera\clip.mp4", Access = "Write", HandleCount = 1, IsOpen = true, FirstOpenedUtc = now, LastAccessedUtc = now }
+            }
+        };
+
+        var ftpsSession = new ActiveSessionDto
+        {
+            ClientEndPoint = "192.168.1.90:60002",
+            Username = "bob",
+            MachineName = "FTP Client",
+            Dialect = "FTPS",
+            RecentFiles =
+            {
+                new SessionFileAccessDto { Path = @"\Docs\report.pdf", Access = "Read", HandleCount = 0, IsOpen = false, FirstOpenedUtc = now, LastAccessedUtc = now }
+            }
+        };
+
+        var rows = MainWindow.BuildOpenFileRows(new List<ActiveSessionDto> { smbSession, ftpSession, ftpsSession }, includeClosed: true);
+        var paths = rows.Where(r => r.Username == "alice").Select(r => r.DisplayPath).OrderBy(p => p).ToList();
 
         Assert.Equal(new[] { @"\Media\Movies\2026", @"\Media\Photos", @"\Media2" }, paths);
+        Assert.All(rows.Where(r => r.Username == "alice"), r => Assert.Equal("SMB", r.Protocol));
+        Assert.Equal("FTP", rows.Single(r => r.Username == "cam1").Protocol);
+        Assert.Equal("FTPS", rows.Single(r => r.Username == "bob").Protocol);
+    }
+
+    [Fact]
+    public void SelectBestInstaller_SelectsMatchingArchitectureForX64AndX86AndLegacyFallback()
+    {
+        var dualArchAssets = new List<(string Name, string Url, long Size)>
+        {
+            ("OpenSMB-Setup-x64.exe", "https://example.test/x64.exe", 70_000_000),
+            ("OpenSMB-Setup-x64-Slim.exe", "https://example.test/x64-slim.exe", 3_300_000),
+            ("OpenSMB-Setup-x86.exe", "https://example.test/x86.exe", 65_000_000),
+            ("OpenSMB-Setup-x86-Slim.exe", "https://example.test/x86-slim.exe", 3_200_000)
+        };
+        var shaAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OpenSMB-Setup-x64.exe.sha256"] = "https://example.test/x64.exe.sha256",
+            ["OpenSMB-Setup-x64-Slim.exe.sha256"] = "https://example.test/x64-slim.exe.sha256",
+            ["OpenSMB-Setup-x86.exe.sha256"] = "https://example.test/x86.exe.sha256",
+            ["OpenSMB-Setup-x86-Slim.exe.sha256"] = "https://example.test/x86-slim.exe.sha256"
+        };
+
+        var x64Full = GitHubUpdaterService.SelectBestInstaller(dualArchAssets, shaAssets, hasGlobalDotNet8Runtime: false, is64BitOperatingSystem: true);
+        Assert.Equal("OpenSMB-Setup-x64.exe", x64Full.Name);
+        Assert.Equal("https://example.test/x64.exe.sha256", x64Full.ShaUrl);
+        Assert.False(x64Full.IsSlim);
+
+        var x64Slim = GitHubUpdaterService.SelectBestInstaller(dualArchAssets, shaAssets, hasGlobalDotNet8Runtime: true, is64BitOperatingSystem: true);
+        Assert.Equal("OpenSMB-Setup-x64-Slim.exe", x64Slim.Name);
+        Assert.True(x64Slim.IsSlim);
+
+        var x86Full = GitHubUpdaterService.SelectBestInstaller(dualArchAssets, shaAssets, hasGlobalDotNet8Runtime: false, is64BitOperatingSystem: false);
+        Assert.Equal("OpenSMB-Setup-x86.exe", x86Full.Name);
+        Assert.Equal("https://example.test/x86.exe.sha256", x86Full.ShaUrl);
+        Assert.False(x86Full.IsSlim);
+
+        var x86Slim = GitHubUpdaterService.SelectBestInstaller(dualArchAssets, shaAssets, hasGlobalDotNet8Runtime: true, is64BitOperatingSystem: false);
+        Assert.Equal("OpenSMB-Setup-x86-Slim.exe", x86Slim.Name);
+        Assert.True(x86Slim.IsSlim);
+
+        // Falls back cleanly to non-arch legacy release assets
+        var legacyAssets = new List<(string Name, string Url, long Size)>
+        {
+            ("OpenSMB-Setup.exe", "https://example.test/legacy.exe", 69_000_000),
+            ("OpenSMB-Setup-Slim.exe", "https://example.test/legacy-slim.exe", 3_200_000)
+        };
+        var legacyPick = GitHubUpdaterService.SelectBestInstaller(legacyAssets, new Dictionary<string, string>(), hasGlobalDotNet8Runtime: false, is64BitOperatingSystem: false);
+        Assert.Equal("OpenSMB-Setup.exe", legacyPick.Name);
+    }
+
+    [Fact]
+    public void IsNewerVersion_HandlesBetaToStableUpgrade_AndPreventsDowngrade()
+    {
+        Assert.True(GitHubUpdaterService.IsNewerVersion("v1.6.0-beta.1", "v1.6.0"));
+        Assert.True(GitHubUpdaterService.IsNewerVersion("v1.6.0-beta.1", "v1.6.0-beta.2"));
+        Assert.True(GitHubUpdaterService.IsNewerVersion("v1.6.0-beta.1", "v1.6.0-rc.1"));
+        Assert.True(GitHubUpdaterService.IsNewerVersion("v1.5.9", "v1.6.0"));
+        Assert.False(GitHubUpdaterService.IsNewerVersion("v1.6.0", "v1.6.0-beta.1"));
+        Assert.False(GitHubUpdaterService.IsNewerVersion("v1.6.0", "v1.6.0"));
+        Assert.False(GitHubUpdaterService.IsNewerVersion("v1.6.0-beta.1", "v1.5.9"));
     }
 }

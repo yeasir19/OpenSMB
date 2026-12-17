@@ -1,35 +1,41 @@
 ; OpenSMB 1-Click Windows Installer (Inno Setup 6)
 ; Supports Fresh Install (asks Port 445 permission) AND Smart Seamless Upgrade (auto-closes app & preserves settings)
-; Pass /DSlimBuild to ISCC.exe to build the framework-dependent slim installer (requires .NET 8 Desktop Runtime)
+; Pass /DArch=x64 or /DArch=x86 and optional /DSlimBuild to ISCC.exe
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.5.9"
+#define MyAppVersion "1.6.0"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"
 
-#ifdef SlimBuild
-  #define ServiceSrcDir "..\publish\Service-Slim\*"
-  #define UiSrcDir "..\publish\UI-Slim\*"
-  #define SetupOutputName "OpenSMB-Setup-Slim"
-#else
-  #define ServiceSrcDir "..\publish\Service\*"
-  #define UiSrcDir "..\publish\UI\*"
-  #define SetupOutputName "OpenSMB-Setup"
+#ifndef Arch
+  #define Arch "x64"
 #endif
+
+#ifdef SlimBuild
+  #define SlimSuffix "-Slim"
+#else
+  #define SlimSuffix ""
+#endif
+
+#define ServiceSrcDir "..\publish\Service-" + Arch + SlimSuffix + "\*"
+#define UiSrcDir "..\publish\UI-" + Arch + SlimSuffix + "\*"
+#define SetupOutputName "OpenSMB-Setup-" + Arch + SlimSuffix
 
 [Setup]
 AppId={#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName}
+AppVerName={#MyAppName} ({#Arch})
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+#if Arch == "x64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 LicenseFile=..\LICENSE
 SetupIconFile=..\assets\OpenSMB.ico
 UninstallDisplayIcon={app}\UI\{#MyAppExeName}
@@ -201,18 +207,86 @@ begin
   end;
 end;
 
+function AskShouldDeleteUserData(const DataDir: String): Boolean;
+var
+  Form: TSetupForm;
+  TitleLbl: TNewStaticText;
+  DescLbl: TNewStaticText;
+  DeleteCheck: TNewCheckBox;
+  OkBtn: TNewButton;
+begin
+  Result := False;
+  Form := CreateCustomForm(ScaleX(440), ScaleY(190), False, True);
+  try
+    Form.Caption := 'OpenSMB — Saved Settings';
+    Form.BorderStyle := bsDialog;
+    Form.Position := poScreenCenter;
+
+    TitleLbl := TNewStaticText.Create(Form);
+    TitleLbl.Parent := Form;
+    TitleLbl.Left := ScaleX(20);
+    TitleLbl.Top := ScaleY(18);
+    TitleLbl.Width := Form.ClientWidth - ScaleX(40);
+    TitleLbl.Font.Style := [fsBold];
+    TitleLbl.Caption := 'Keep your OpenSMB settings for next time?';
+
+    DescLbl := TNewStaticText.Create(Form);
+    DescLbl.Parent := Form;
+    DescLbl.Left := ScaleX(20);
+    DescLbl.Top := ScaleY(44);
+    DescLbl.Width := Form.ClientWidth - ScaleX(40);
+    DescLbl.Height := ScaleY(52);
+    DescLbl.AutoSize := False;
+    DescLbl.WordWrap := True;
+    DescLbl.Caption :=
+      'If you reinstall OpenSMB later, your shared folders list and user accounts will load back automatically.' + #13#10 +
+      'Leave the box below unchecked to keep them.';
+
+    DeleteCheck := TNewCheckBox.Create(Form);
+    DeleteCheck.Parent := Form;
+    DeleteCheck.Left := ScaleX(20);
+    DeleteCheck.Top := ScaleY(108);
+    DeleteCheck.Width := Form.ClientWidth - ScaleX(40);
+    DeleteCheck.Checked := False;
+    DeleteCheck.Caption := 'Delete my saved settings, accounts, and logs permanently';
+
+    OkBtn := TNewButton.Create(Form);
+    OkBtn.Parent := Form;
+    OkBtn.Caption := 'Finish';
+    OkBtn.Width := Form.CalculateButtonWidth([OkBtn.Caption]);
+    OkBtn.Height := ScaleY(26);
+    OkBtn.Left := Form.ClientWidth - OkBtn.Width - ScaleX(20);
+    OkBtn.Top := Form.ClientHeight - OkBtn.Height - ScaleY(16);
+    OkBtn.Default := True;
+    OkBtn.ModalResult := mrOk;
+
+    if Form.ShowModal() = mrOk then
+    begin
+      Result := DeleteCheck.Checked;
+    end;
+  finally
+    Form.Free();
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
+  // Silent / WinGet uninstall always preserves user data so future installs load config seamlessly.
+  // Interactive uninstall shows a simple checkbox (unchecked by default = keep data).
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
   begin
     DataDir := ExpandConstant('{commonappdata}\OpenSMB');
-    if DirExists(DataDir) then
+    if DirExists(DataDir) or RegKeyExists(HKCU, 'Software\OpenSMB') then
     begin
-      if MsgBox('Do you also want to delete saved OpenSMB configuration, encrypted user accounts, and logs?' + #13#10 + DataDir, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      if AskShouldDeleteUserData(DataDir) then
       begin
-        DelTree(DataDir, True, True, True);
+        if DirExists(DataDir) then
+        begin
+          DelTree(DataDir, True, True, True);
+        end;
+        RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OpenSMB');
       end;
     end;
   end;

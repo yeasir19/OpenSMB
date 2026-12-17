@@ -38,11 +38,13 @@ public sealed class ServerSettings
     public bool EnableFtpServer { get; set; } = false;
     public int FtpPort { get; set; } = 21;
     public int FtpPassivePortStart { get; set; } = 50000;
-    public int FtpPassivePortEnd { get; set; } = 50100;
+    public int FtpPassivePortEnd { get; set; } = 50099;
     public bool RequireFtps { get; set; } = false;
+    public string FtpDefaultShare { get; set; } = string.Empty;
     public bool EnableSilentAutoUpdate { get; set; } = false;
     public int AutoUpdateHour { get; set; } = 3;
     public int AutoUpdateMinute { get; set; } = 0;
+    public bool PreventSleepDuringTransfers { get; set; } = false;
 }
 
 public sealed class UserConfig : System.ComponentModel.INotifyPropertyChanged
@@ -134,6 +136,7 @@ public sealed class GroupConfig
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public List<string> Members { get; set; } = new();
+    public bool IsEnabled { get; set; } = true;
 
     [JsonIgnore]
     public int MemberCount => Members?.Count ?? 0;
@@ -144,8 +147,12 @@ public sealed class GroupConfig
         : "(no members)";
 }
 
-public sealed class ShareConfig
+public sealed class ShareConfig : System.ComponentModel.INotifyPropertyChanged
 {
+    private long _usedBytes;
+    private string _driveHealthStatus = string.Empty;
+    private string _driveHealthModel = string.Empty;
+
     public string Name { get; set; } = string.Empty;
     public string LocalPath { get; set; } = string.Empty;
     public List<string> ReadOnlyUsers { get; set; } = new();
@@ -155,6 +162,54 @@ public sealed class ShareConfig
     public bool AllowAllAuthenticatedRead { get; set; } = true;
     public bool AllowAllAuthenticatedWrite { get; set; } = false;
     public bool IsEnabled { get; set; } = true;
+    public int QuotaGb { get; set; } = 0;
+    public bool EnableRecycleBin { get; set; } = false;
+    public int RecycleBinRetentionDays { get; set; } = 30;
+
+    [JsonIgnore]
+    public long UsedBytes
+    {
+        get => _usedBytes;
+        set
+        {
+            if (_usedBytes != value)
+            {
+                _usedBytes = value;
+                OnPropertyChanged(nameof(UsedBytes));
+                OnPropertyChanged(nameof(QuotaDisplay));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string DriveHealthStatus
+    {
+        get => _driveHealthStatus;
+        set
+        {
+            if (!string.Equals(_driveHealthStatus, value, StringComparison.Ordinal))
+            {
+                _driveHealthStatus = value;
+                OnPropertyChanged(nameof(DriveHealthStatus));
+                OnPropertyChanged(nameof(DriveHealthBadge));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string DriveHealthModel
+    {
+        get => _driveHealthModel;
+        set
+        {
+            if (!string.Equals(_driveHealthModel, value, StringComparison.Ordinal))
+            {
+                _driveHealthModel = value;
+                OnPropertyChanged(nameof(DriveHealthModel));
+                OnPropertyChanged(nameof(DriveHealthTooltip));
+            }
+        }
+    }
 
     [JsonIgnore]
     public string SummaryAccess
@@ -181,6 +236,56 @@ public sealed class ShareConfig
     }
 
     [JsonIgnore]
+    public string QuotaDisplay
+    {
+        get
+        {
+            if (QuotaGb <= 0) return "Unlimited";
+            double usedGb = _usedBytes / (1024d * 1024 * 1024);
+            return usedGb >= 0.1
+                ? $"{usedGb:0.0} / {QuotaGb} GB"
+                : $"{QuotaGb} GB max";
+        }
+    }
+
+    [JsonIgnore]
+    public string RecycleBinDisplay => !EnableRecycleBin
+        ? "Off"
+        : RecycleBinRetentionDays > 0
+            ? $"On ({RecycleBinRetentionDays}d)"
+            : "On (Forever)";
+
+    [JsonIgnore]
+    public double DriveUsedPercent
+    {
+        get
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(LocalPath)) return 0;
+                var root = Path.GetPathRoot(Path.GetFullPath(LocalPath.Trim()));
+                if (string.IsNullOrWhiteSpace(root)) return 0;
+                var drive = new DriveInfo(root);
+                if (!drive.IsReady || drive.TotalSize <= 0) return 0;
+                double used = drive.TotalSize - drive.AvailableFreeSpace;
+                return Math.Clamp(used * 100.0 / drive.TotalSize, 0, 100);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string DriveHealthBadge => string.IsNullOrWhiteSpace(_driveHealthStatus) ? string.Empty : _driveHealthStatus;
+
+    [JsonIgnore]
+    public string DriveHealthTooltip => string.IsNullOrWhiteSpace(_driveHealthModel)
+        ? DriveFreeDisplay
+        : $"{_driveHealthModel} — Health: {(string.IsNullOrWhiteSpace(_driveHealthStatus) ? "Unknown" : _driveHealthStatus)}";
+
+    [JsonIgnore]
     public string DriveFreeDisplay
     {
         get
@@ -193,11 +298,10 @@ public sealed class ShareConfig
                 var drive = new DriveInfo(root);
                 if (!drive.IsReady) return "Not ready";
                 double freeGb = drive.AvailableFreeSpace / (1024d * 1024 * 1024);
-                return freeGb >= 100
-                    ? $"{freeGb:0} GB free"
-                    : freeGb >= 1
-                        ? $"{freeGb:0.0} GB free"
-                        : $"{drive.AvailableFreeSpace / (1024d * 1024):0} MB free";
+                double totalGb = drive.TotalSize / (1024d * 1024 * 1024);
+                var freePart = freeGb >= 100 ? $"{freeGb:0} GB" : freeGb >= 1 ? $"{freeGb:0.0} GB" : $"{drive.AvailableFreeSpace / (1024d * 1024):0} MB";
+                var totalPart = totalGb >= 1024 ? $"{totalGb / 1024d:0.0} TB" : $"{totalGb:0} GB";
+                return $"{freePart} free / {totalPart}";
             }
             catch
             {
@@ -205,4 +309,14 @@ public sealed class ShareConfig
             }
         }
     }
+
+    public bool HasAnyWriteAccess() =>
+        AllowAllAuthenticatedWrite ||
+        (ReadWriteUsers?.Count ?? 0) > 0 ||
+        (ReadWriteGroups?.Count ?? 0) > 0;
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged(string propertyName) =>
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(propertyName));
 }

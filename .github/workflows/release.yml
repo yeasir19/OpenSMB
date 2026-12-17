@@ -32,19 +32,23 @@ jobs:
             choco install innosetup --no-progress -y
           }
 
-      - name: Build Full & Slim Installers
+      - name: Build Full & Slim Installers (x64 & x86)
         shell: pwsh
-        run: .\scripts\Build-Installer.ps1 -Mode All
+        run: .\scripts\Build-Installer.ps1 -Mode All -Arch All
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
-            dist/OpenSMB-Setup.exe
-            dist/OpenSMB-Setup.exe.sha256
-            dist/OpenSMB-Setup-Slim.exe
-            dist/OpenSMB-Setup-Slim.exe.sha256
+            dist/OpenSMB-Setup-x64.exe
+            dist/OpenSMB-Setup-x64.exe.sha256
+            dist/OpenSMB-Setup-x64-Slim.exe
+            dist/OpenSMB-Setup-x64-Slim.exe.sha256
+            dist/OpenSMB-Setup-x86.exe
+            dist/OpenSMB-Setup-x86.exe.sha256
+            dist/OpenSMB-Setup-x86-Slim.exe
+            dist/OpenSMB-Setup-x86-Slim.exe.sha256
 
       - name: Check WinGet PAT Secret
         id: check_winget
@@ -60,5 +64,5 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@main
         with:
           identifier: 'OpenSMB.OpenSMB'
-          installers-regex: '^OpenSMB-Setup\.exe$'
+          installers-regex: '^OpenSMB-Setup-(x64|x86)\.exe$'
           token: ${{ secrets.WINGET_TOKEN }}

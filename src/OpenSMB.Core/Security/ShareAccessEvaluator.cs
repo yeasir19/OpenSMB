@@ -57,7 +57,7 @@ public static class ShareAccessEvaluator
         {
             foreach (var group in groups)
             {
-                if (group is null || string.IsNullOrWhiteSpace(group.Name))
+                if (group is null || !group.IsEnabled || string.IsNullOrWhiteSpace(group.Name))
                 {
                     continue;
                 }

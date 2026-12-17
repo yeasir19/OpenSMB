@@ -26,8 +26,13 @@ public sealed class OpenSmbServerEngine : IDisposable
     private readonly BruteForceTracker _bruteForceTracker = new();
     private readonly SessionAccessTracker _sessionAccessTracker = new();
     private readonly UserAccessStore _userAccessStore = new();
+    private readonly ShareStorageService _shareStorage;
+    private readonly SleepPreventionGuard _sleepGuard;
+    private readonly DiskHealthInspector _diskHealth = new();
+    private readonly Timer _housekeepingTimer;
     private readonly ConcurrentDictionary<string, string?> _userUniqueSessionKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sync = new();
+    private DateTimeOffset _lastTransferActivityUtc = DateTimeOffset.MinValue;
 
     private SMBServer? _server;
     private OpenFtpServer? _ftpServer;
@@ -54,8 +59,40 @@ public sealed class OpenSmbServerEngine : IDisposable
         _configStore = configStore;
         _port445Manager = port445Manager;
         _logger = logger;
+        _shareStorage = new ShareStorageService(logger);
+        _sleepGuard = new SleepPreventionGuard(logger);
         _currentConfig = _configStore.LoadOrCreateDefault();
         _transferStats.UpdateLimits(_currentConfig.Server.MaxReadMbPerSec, _currentConfig.Server.MaxWriteMbPerSec);
+        _housekeepingTimer = new Timer(_ => RunBackgroundHousekeeping(), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(5));
+    }
+
+    private void RecordTransferActivity() => _lastTransferActivityUtc = DateTimeOffset.UtcNow;
+
+    private void RunBackgroundHousekeeping()
+    {
+        try
+        {
+            AppConfig cfg;
+            bool running;
+            int smbSessions = 0;
+            int ftpSessions = 0;
+            lock (_sync)
+            {
+                cfg = _currentConfig;
+                running = _isRunning;
+                if (running && _server is not null)
+                {
+                    try { smbSessions = _server.GetSessionsInformation().Count; } catch { }
+                }
+                ftpSessions = _ftpServer?.ActiveSessionCount ?? 0;
+            }
+
+            _shareStorage.TriggerBackgroundMaintenanceIfDue(cfg.Shares);
+            bool recentIo = (DateTimeOffset.UtcNow - _lastTransferActivityUtc) < TimeSpan.FromSeconds(60);
+            bool keepAwake = running && cfg.Server.PreventSleepDuringTransfers && (smbSessions > 0 || ftpSessions > 0 || recentIo);
+            _sleepGuard.Update(keepAwake);
+        }
+        catch { }
     }
 
     public bool IsRunning
@@ -232,6 +269,7 @@ public sealed class OpenSmbServerEngine : IDisposable
             }
             finally
             {
+                _sleepGuard.Update(false);
                 StopFtpServerLocked();
                 _userAccessStore.Flush();
                 _server = null;
@@ -352,24 +390,39 @@ public sealed class OpenSmbServerEngine : IDisposable
     {
         lock (_sync)
         {
-            if (!_isRunning || _server is null)
+            if (string.IsNullOrWhiteSpace(clientEndPoint))
+            {
+                return (false, "Invalid client endpoint.");
+            }
+
+            var target = clientEndPoint.Trim();
+            bool ftpDisconnected = _ftpServer?.DisconnectSessionByEndPoint(target) == true;
+
+            if ((!_isRunning || _server is null) && !ftpDisconnected)
             {
                 return (false, "Server is not running.");
             }
 
-            if (!IPEndPoint.TryParse(clientEndPoint.Trim(), out var ep))
+            if (!IPEndPoint.TryParse(target, out var ep))
             {
-                return (false, $"Invalid client endpoint: {clientEndPoint}");
+                return ftpDisconnected
+                    ? (true, $"Disconnected FTP client {target}.")
+                    : (false, $"Invalid client endpoint: {clientEndPoint}");
             }
 
             try
             {
-                _server.TerminateConnection(ep);
+                _server?.TerminateConnection(ep);
                 _logger.LogInformation("Disconnected client {ClientEndPoint} by administrator request.", ep);
                 return (true, $"Disconnected {ep}.");
             }
             catch (Exception ex)
             {
+                if (ftpDisconnected)
+                {
+                    _logger.LogInformation("Disconnected FTP client {ClientEndPoint} by administrator request.", ep);
+                    return (true, $"Disconnected {ep}.");
+                }
                 _logger.LogWarning(ex, "Failed to disconnect client {ClientEndPoint}", ep);
                 return (false, $"Disconnect failed: {ex.Message}");
             }
@@ -411,6 +464,9 @@ public sealed class OpenSmbServerEngine : IDisposable
                 FtpRequireTls = settings.RequireFtps,
                 FtpCertThumbprint = _ftpServer?.CertificateThumbprint ?? string.Empty,
                 FtpSessions = _ftpServer?.GetSessionSnapshots() ?? new List<FtpSessionDto>(),
+                IsSleepPrevented = _sleepGuard.IsPreventingSleep,
+                ShareUsedBytes = _shareStorage.GetSnapshot(),
+                DiskHealth = _diskHealth.GetCachedOrRefresh(_currentConfig.Shares.Select(s => s.LocalPath)),
                 UserLastAccessUtc = _userAccessStore.GetSnapshot()
             };
 
@@ -468,6 +524,14 @@ public sealed class OpenSmbServerEngine : IDisposable
                 catch (Exception ex)
                 {
                     _logger.LogDebug(ex, "Could not enumerate active SMB sessions.");
+                }
+            }
+
+            if (_ftpServer is not null && _ftpServer.IsRunning)
+            {
+                foreach (var ftpSession in _ftpServer.GetActiveSessionDtos())
+                {
+                    status.ActiveSessions.Add(ftpSession);
                 }
             }
 
@@ -801,7 +865,11 @@ public sealed class OpenSmbServerEngine : IDisposable
             _transferStats,
             () => (long)_currentConfig.Server.MinFreeDiskGb * 1024L * 1024 * 1024,
             _logger,
-            OnShareFileAccessed);
+            OnShareFileAccessed,
+            _shareStorage,
+            () => (_currentConfig.Shares.FirstOrDefault(s => string.Equals(s.Name.Trim(), shareName, StringComparison.OrdinalIgnoreCase))?.QuotaGb ?? 0) * 1024L * 1024L * 1024L,
+            () => _currentConfig.Shares.FirstOrDefault(s => string.Equals(s.Name.Trim(), shareName, StringComparison.OrdinalIgnoreCase))?.EnableRecycleBin ?? false,
+            RecordTransferActivity);
         var share = new FileSystemShare(shareName, auditedStore);
 
         share.AccessRequested += (_, args) =>
@@ -862,7 +930,9 @@ public sealed class OpenSmbServerEngine : IDisposable
             _bruteForceTracker,
             user => _userAccessStore.RecordAccess(user),
             _logger,
-            tlsCertCachePath: Path.Combine(_configStore.BaseDirectory, "ftp-tls.pfx"));
+            tlsCertCachePath: Path.Combine(_configStore.BaseDirectory, "ftp-tls.pfx"),
+            storageService: _shareStorage,
+            onTransferActivity: RecordTransferActivity);
 
         var (ok, msg) = ftp.Start(bindIp, settings.FtpPort, settings.FtpPassivePortStart, settings.FtpPassivePortEnd);
         if (ok)
@@ -890,7 +960,9 @@ public sealed class OpenSmbServerEngine : IDisposable
 
     public void Dispose()
     {
+        try { _housekeepingTimer.Dispose(); } catch { }
         Stop();
+        _sleepGuard.Dispose();
         _userAccessStore.Flush();
     }
 }

@@ -21,7 +21,10 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-10B981.svg" alt="MIT License" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0EA5E9.svg" alt="Windows 10/11 x64" />
+  <a href="https://buy.polar.sh/polar_cl_HoCEREdnHQFiqCIewhburL5ZCkMP22tll3BD21lIMN7">
+    <img src="https://img.shields.io/badge/Sponsor-Polar.sh-EC4899.svg" alt="Sponsor OpenSMB" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64%20%26%20x86)-0EA5E9.svg" alt="Windows 10/11 x64 &amp; x86" />
   <img src="https://img.shields.io/badge/.NET-8.0-512BD4.svg" alt=".NET 8" />
 </p>
 
@@ -56,7 +59,7 @@
 | Brute-Force &amp; Disk Safety | No built-in SMB auto-ban or share write quota | **Auto-Ban Shield** after failed logins + **Low-Disk Write Protection** |
 | Bandwidth &amp; Idle Control | None | Live **Max Read / Write caps (up to 1000 MB/s)** + **Idle Disconnect** |
 | Live Session, User Activity &amp; Disk Visibility | Basic Computer Management MMC | **10-min Disk I/O graph**, 1s sessions, **User Activity** view &amp; **Session Details** popup |
-| Mobile, Cameras &amp; Scanners (FTP / FTPS) | Requires manual IIS FTP setup | Built-in **FTP + Explicit FTPS (TLS)** with QR code, passive port monitor &amp; shared permissions |
+| Mobile, Cameras &amp; Scanners (FTP / FTPS) | Requires manual IIS FTP setup | Built-in **FTP + Explicit FTPS (TLS)** with IoT direct upload, passive port monitor &amp; shared permissions |
 | Audit Logs &amp; Backups | Scattered Windows Event Logs | **Persistent rotating logs** (time-filtered) + **AES-256-GCM backups** |
 
 ---
@@ -67,12 +70,14 @@ Get the latest Windows installers from **[GitHub Releases](https://github.com/ye
 
 | Installer | Size | Requirements | Best For |
 | :--- | :---: | :--- | :--- |
-| **`OpenSMB-Setup.exe`** *(Recommended)* | ~69.6 MB | None (all `.NET 8` runtime files included) | Everyday Windows 10 / 11 PCs |
-| **`OpenSMB-Setup-Slim.exe`** | ~3.2 MB | [Microsoft .NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) | PCs that already have `.NET 8` installed |
+| **`OpenSMB-Setup-x64.exe`** *(Recommended)* | ~70 MB | None (all `.NET 8` runtime files included) | 64-bit Windows 10 / 11 PCs |
+| **`OpenSMB-Setup-x64-Slim.exe`** | ~3.3 MB | [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) | 64-bit PCs with `.NET 8` installed |
+| **`OpenSMB-Setup-x86.exe`** | ~65 MB | None (all `.NET 8` runtime files included) | 32-bit Windows 10 / 11 PCs |
+| **`OpenSMB-Setup-x86-Slim.exe`** | ~3.2 MB | [.NET 8 Desktop Runtime (x86)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) | 32-bit PCs with `.NET 8` installed |
 
 Verify download integrity in PowerShell:
 ```powershell
-Get-FileHash .\OpenSMB-Setup.exe -Algorithm SHA256
+Get-FileHash .\OpenSMB-Setup-x64.exe -Algorithm SHA256
 ```
 
 > **Note on Port 445:** Windows File Explorer and Mapped Network Drives require TCP Port 445. During fresh setup (or anytime inside **Server Settings**), OpenSMB can switch off Windows's built-in `LanmanServer` so OpenSMB listens on Port 445. Accessing shared folders on *other* PCs continues working normally, and uninstalling (or clicking **Restore Built-in Windows Sharing**) restores Windows defaults.
@@ -86,7 +91,9 @@ Get-FileHash .\OpenSMB-Setup.exe -Algorithm SHA256
 - **Unlimited Local Network Sharing (SMB 2.0 / 2.1 / 3.0):** Serve NTFS folders directly over Port 445 to Windows PCs, macOS, Linux, phones, printers, and scanners without hitting the Windows 20-connection limit.
 - **Secure by Default & Windows Account Integration:** No default passwords or open shares. Create OpenSMB accounts (encrypted at rest with **Windows DPAPI** inside `%ProgramData%\OpenSMB\config.json`) or selectively import existing **Windows User Accounts** via **Import Windows Users...** so users authenticate seamlessly with their existing Windows passwords via Windows SSPI (`IntegratedNTLMAuthenticationProvider`) alongside OpenSMB accounts.
 - **Hybrid IP Access Control (Allow + Block Together):** Configure **Allowed** and **Blocked** IPs or CIDR subnets simultaneously (for example, allow `192.168.1.0/24` while blocking `192.168.1.50`), applied live without restarting active transfers.
-- **Per-User Folder Permissions & Drive Space Protection:** Grant Read-Only, Full Read & Write, or per-user access. Monitor host **Drive Free** space per share, set a **Low-Disk Write Protection** threshold (rejecting writes cleanly with `STATUS_DISK_FULL` before the host OS drive fills up), and toggle folders/users via clickable `Active` checkboxes, delete icons, search filters, or right-click menus.
+- **Per-Share Quotas, Recycle Bin (`_Trash`) & Drive Health:** Set optional per-share GB soft caps (`QuotaGb`), automatically move deleted SMB and FTP files into `<share>\_Trash\yyyy-MM-dd\` with scheduled retention auto-purge, and view live free/total drive usage bars alongside Windows physical disk health right in **Shared Folders**.
+- **Sleep Prevention Guard & Dual x64/x86 Support:** Keep your PC awake automatically while clients have active SMB or FTP sessions/transfers (restoring normal sleep once idle), and install natively on both 64-bit (`win-x64`) and 32-bit (`win-x86`) Windows PCs with automatic updater architecture matching.
+- **Per-User Folder Permissions & Drive Space Protection:** Grant Read-Only, Full Read & Write, or per-user access. Set a **Low-Disk Write Protection** threshold (rejecting writes cleanly with `STATUS_DISK_FULL` before the host OS drive fills up), and toggle folders/users via clickable `Active` checkboxes, delete icons, search filters, or right-click menus.
 - **Brute-Force Auto-Ban Shield:** Tracks repeated failed NTLM login attempts per client IP, temporarily auto-bans attackers, disconnects active offending sockets immediately, surfaces Dashboard + System Tray alerts, and provides 1-click **Unban** / **Unban All** in **Server Settings**.
 - **Realtime Dashboard & 10-Minute Disk Throughput Graph:** Monitor live Read/Write speeds with a smooth 10-minute graph, Total Sent/Received counters, and a **Quick Connect** share selector that generates UNC paths (`\\IP\Share`) and `net use` commands.
 - **Live Multi-Select Session Inspector & Sticky Access History:** Track connected devices in real time (1-second refresh), select single or multiple sessions to **Disconnect** or **Block** via toolbar or right-click menu, and double-click any session to inspect **Open** and **Recent** accessed files/folders pinned **latest-first** at the top inside **Session Details**.
@@ -111,7 +118,7 @@ Get-FileHash .\OpenSMB-Setup.exe -Algorithm SHA256
 ## Building & Testing from Source
 
 ### Prerequisites
-- Windows 10 or Windows 11 (`x64`)
+- Windows 10 or Windows 11 (`x64` or `x86`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
 - Optional: [Inno Setup 6](https://jrsoftware.org/isdl.php) (to compile Windows installers)
 
@@ -123,8 +130,8 @@ cd OpenSMB
 dotnet build OpenSMB.sln -c Release
 dotnet test OpenSMB.sln -c Release
 
-# Build both Full & Slim installers + SHA-256 checksums
-.\scripts\Build-Installer.ps1 -Mode All
+# Build all Full & Slim installers (x64 & x86) + SHA-256 checksums
+.\scripts\Build-Installer.ps1 -Mode All -Arch All
 ```
 
 ---
@@ -136,8 +143,8 @@ dotnet test OpenSMB.sln -c Release
 - `installer/` — Inno Setup 6 script (`OpenSMB.iss`) supporting Full & Slim builds, smart upgrades, crash recovery, and uninstall cleanup.
 - `scripts/` — `Build-Installer.ps1`, `Free-Port445.ps1`, `Restore-WindowsSharing.ps1`.
 - `src/OpenSMB.Core/` — Shared models (`AppConfig`, `GroupConfig`), DPAPI credential protector, AES-256-GCM `ConfigBackupService`, `ShareAccessEvaluator`, hybrid CIDR `IpFilterEvaluator`, ACL-secured `ConfigStore`, and IPC protocol.
-- `src/OpenSMB.Service/` — Windows Worker Service hosting `OpenSmbServerEngine`, `OpenFtpServer` (FTP + Explicit FTPS TLS), `HybridNtlmMechanism` / `WindowsAccountEnumerator`, `BruteForceTracker` / `AuditingNtlmMechanism`, `UserAccessStore`, `SessionAccessTracker`, `ObservableFileStore`, `Port445Manager`, persistent `RollingFileLoggerProvider`, and `NamedPipeControlServer`.
-- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with 10-minute throughput chart, live **User Activity** monitor, **FTP / FTPS** quick-connect & QR generator, Groups manager, Session Details inspector, System Tray integration, scheduled auto-updater, and GitHub updater.
+- `src/OpenSMB.Service/` — Windows Worker Service hosting `OpenSmbServerEngine`, `OpenFtpServer` (FTP + Explicit FTPS TLS + IoT direct upload), `ShareStorageService` (per-share quotas &amp; client-hidden `_Trash`), `DiskHealthInspector`, `SleepPreventionGuard`, `HybridNtlmMechanism` / `WindowsAccountEnumerator`, `BruteForceTracker` / `AuditingNtlmMechanism`, `UserAccessStore`, `SessionAccessTracker`, `ObservableFileStore`, `Port445Manager`, persistent `RollingFileLoggerProvider`, and `NamedPipeControlServer`.
+- `src/OpenSMB.UI/` — Dark-themed WPF Desktop Dashboard with compact 10-minute throughput chart, live **Sessions** &amp; **User Activity** monitors, **FTP / FTPS** &amp; IoT upload manager, Groups manager, Session Details inspector, System Tray integration, scheduled auto-updater (`x64` &amp; `x86`), and GitHub updater.
 - `tests/OpenSMB.Tests/` — xUnit test suite covering DPAPI security, group &amp; share access evaluation (`ShareAccessEvaluatorTests`), hybrid IP filtering, auto-ban tracking, low-disk write protection, backup round-trips, log persistence, layout preferences, and file audit tracking.
 - `tools/OpenSMB.StressTest/` — Multi-session `SMB2Client` stress-testing console tool.
 

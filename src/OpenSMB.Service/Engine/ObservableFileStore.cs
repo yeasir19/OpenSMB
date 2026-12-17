@@ -101,11 +101,17 @@ public sealed class ObservableFileStore : INTFileStore
     private readonly TransferStats _stats;
     private readonly Func<long>? _minFreeDiskBytesProvider;
     private readonly Action<string, string, string>? _onFileAccessed;
+    private readonly ShareStorageService? _storageService;
+    private readonly Func<long>? _maxShareQuotaBytesProvider;
+    private readonly Func<bool>? _recycleBinEnabledProvider;
+    private readonly Action? _onTransferActivity;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<object, (string Path, string User)> _handles = new();
+    private readonly ConcurrentDictionary<object, (string Path, string User)> _pendingSoftDeleteHandles = new();
     private long _lastDiskCheckTick;
     private long _cachedFreeBytes = long.MaxValue;
     private long _lastLowDiskLogTick;
+    private long _lastQuotaLogTick;
 
     public ObservableFileStore(string shareName, INTFileStore inner, TransferStats stats, ILogger logger)
         : this(shareName, string.Empty, inner, stats, null, logger, null)
@@ -119,7 +125,11 @@ public sealed class ObservableFileStore : INTFileStore
         TransferStats stats,
         Func<long>? minFreeDiskBytesProvider,
         ILogger logger,
-        Action<string, string, string>? onFileAccessed = null)
+        Action<string, string, string>? onFileAccessed = null,
+        ShareStorageService? storageService = null,
+        Func<long>? maxShareQuotaBytesProvider = null,
+        Func<bool>? recycleBinEnabledProvider = null,
+        Action? onTransferActivity = null)
     {
         _shareName = shareName;
         _shareRootPath = shareRootPath;
@@ -127,7 +137,34 @@ public sealed class ObservableFileStore : INTFileStore
         _stats = stats;
         _minFreeDiskBytesProvider = minFreeDiskBytesProvider;
         _onFileAccessed = onFileAccessed;
+        _storageService = storageService;
+        _maxShareQuotaBytesProvider = maxShareQuotaBytesProvider;
+        _recycleBinEnabledProvider = recycleBinEnabledProvider;
+        _onTransferActivity = onTransferActivity;
         _logger = logger;
+    }
+
+    private bool IsShareQuotaExceeded(long incomingWriteBytes, string operationPath)
+    {
+        if (_storageService is null || _maxShareQuotaBytesProvider is null) return false;
+        long maxBytes = _maxShareQuotaBytesProvider();
+        if (maxBytes <= 0) return false;
+
+        long usedBytes = _storageService.GetUsedBytes(_shareName);
+        if (usedBytes + incomingWriteBytes <= maxBytes) return false;
+
+        long now = Environment.TickCount64;
+        long prevLog = Interlocked.Read(ref _lastQuotaLogTick);
+        if (now - prevLog >= 10000 && Interlocked.CompareExchange(ref _lastQuotaLogTick, now, prevLog) == prevLog)
+        {
+            _logger.LogWarning(
+                "[QUOTA] Blocked write to \\{Share}\\{Path} — folder quota ({QuotaGb:0.0} GB) exceeded (used {UsedGb:0.00} GB).",
+                _shareName,
+                (operationPath ?? string.Empty).TrimStart('\\', '/'),
+                maxBytes / (1024d * 1024 * 1024),
+                usedBytes / (1024d * 1024 * 1024));
+        }
+        return true;
     }
 
     private bool IsDiskSpaceTooLow(long incomingWriteBytes, string operationPath)
@@ -204,12 +241,30 @@ public sealed class ObservableFileStore : INTFileStore
             desiredAccess.HasFlag(AccessMask.GENERIC_WRITE) ||
             ((uint)desiredAccess & 0x00000006u) != 0; // FILE_WRITE_DATA | FILE_APPEND_DATA
 
-        if (requestsWrite && IsDiskSpaceTooLow(0, path))
+        bool recycleBinActive = _storageService is not null && _recycleBinEnabledProvider?.Invoke() == true;
+        bool isInsideTrash = ShareStorageService.IsInsideTrash(path);
+
+        if (recycleBinActive && isInsideTrash)
+        {
+            handle = null!;
+            fileStatus = FileStatus.FILE_DOES_NOT_EXIST;
+            return NTStatus.STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+
+        if (requestsWrite && (IsDiskSpaceTooLow(0, path) || IsShareQuotaExceeded(0, path)))
         {
             handle = null!;
             fileStatus = FileStatus.FILE_DOES_NOT_EXIST;
             return NTStatus.STATUS_DISK_FULL;
         }
+
+        bool interceptDeleteOnClose =
+            recycleBinActive &&
+            createOptions.HasFlag(CreateOptions.FILE_DELETE_ON_CLOSE) &&
+            !isInsideTrash;
+        var effectiveOptions = interceptDeleteOnClose
+            ? (createOptions & ~CreateOptions.FILE_DELETE_ON_CLOSE)
+            : createOptions;
 
         var status = _inner.CreateFile(
             out handle,
@@ -219,7 +274,7 @@ public sealed class ObservableFileStore : INTFileStore
             fileAttributes,
             shareAccess,
             createDisposition,
-            createOptions,
+            effectiveOptions,
             securityContext);
 
         if (status == NTStatus.STATUS_SUCCESS && handle is not null)
@@ -227,6 +282,11 @@ public sealed class ObservableFileStore : INTFileStore
             var user = string.IsNullOrWhiteSpace(securityContext?.UserName) ? "(Unknown)" : securityContext.UserName;
             var cleanPath = (path ?? string.Empty).TrimStart('\\', '/');
             _handles[handle] = (cleanPath, user);
+
+            if (interceptDeleteOnClose)
+            {
+                _pendingSoftDeleteHandles[handle] = (cleanPath, user);
+            }
 
             if (_onFileAccessed is not null)
             {
@@ -254,7 +314,30 @@ public sealed class ObservableFileStore : INTFileStore
             _handles.TryRemove(handle, out _);
         }
 
-        return _inner.CloseFile(handle!);
+        var status = _inner.CloseFile(handle!);
+
+        if (handle is not null &&
+            _pendingSoftDeleteHandles.TryRemove(handle, out var delInfo) &&
+            _storageService is not null &&
+            !string.IsNullOrWhiteSpace(_shareRootPath))
+        {
+            long deletedLen = 0;
+            try
+            {
+                var fullSrc = Path.Combine(_shareRootPath, delInfo.Path.TrimStart('\\', '/'));
+                if (File.Exists(fullSrc)) deletedLen = new FileInfo(fullSrc).Length;
+            }
+            catch { }
+
+            if (_storageService.TryMoveFileToTrash(_shareRootPath, delInfo.Path, out var trashPath))
+            {
+                if (deletedLen > 0) _storageService.AddBytesDelta(_shareName, -deletedLen);
+                _logger.LogInformation("[TRASH] Moved \\{Share}\\{Path} -> \\{Share}\\{TrashPath} by {User}",
+                    _shareName, delInfo.Path, _shareName, trashPath, delInfo.User);
+            }
+        }
+
+        return status;
     }
 
     public NTStatus ReadFile(out byte[] data, object handle, long offset, int maxCount)
@@ -263,6 +346,7 @@ public sealed class ObservableFileStore : INTFileStore
         if ((status == NTStatus.STATUS_SUCCESS || status == NTStatus.STATUS_END_OF_FILE) && data is { Length: > 0 })
         {
             _stats.AddRead(data.Length);
+            _onTransferActivity?.Invoke();
         }
 
         return status;
@@ -270,7 +354,13 @@ public sealed class ObservableFileStore : INTFileStore
 
     public NTStatus WriteFile(out int numberOfBytesWritten, object handle, long offset, byte[] data)
     {
-        if (data is { Length: > 0 } && IsDiskSpaceTooLow(data.Length, _handles.TryGetValue(handle, out var hInfo) ? hInfo.Path : string.Empty))
+        var relPath = _handles.TryGetValue(handle, out var hInfo) ? hInfo.Path : string.Empty;
+        if (_recycleBinEnabledProvider?.Invoke() == true && ShareStorageService.IsInsideTrash(relPath))
+        {
+            numberOfBytesWritten = 0;
+            return NTStatus.STATUS_ACCESS_DENIED;
+        }
+        if (data is { Length: > 0 } && (IsDiskSpaceTooLow(data.Length, relPath) || IsShareQuotaExceeded(data.Length, relPath)))
         {
             numberOfBytesWritten = 0;
             return NTStatus.STATUS_DISK_FULL;
@@ -280,6 +370,8 @@ public sealed class ObservableFileStore : INTFileStore
         if (status == NTStatus.STATUS_SUCCESS && numberOfBytesWritten > 0)
         {
             _stats.AddWritten(numberOfBytesWritten);
+            _storageService?.AddBytesDelta(_shareName, numberOfBytesWritten);
+            _onTransferActivity?.Invoke();
         }
 
         return status;
@@ -287,6 +379,41 @@ public sealed class ObservableFileStore : INTFileStore
 
     public NTStatus SetFileInformation(object handle, FileInformation information)
     {
+        if (handle is not null &&
+            _recycleBinEnabledProvider?.Invoke() == true &&
+            _handles.TryGetValue(handle, out var trashCheckInfo) &&
+            ShareStorageService.IsInsideTrash(trashCheckInfo.Path))
+        {
+            if ((information is FileDispositionInformation d && d.DeletePending) ||
+                information is FileRenameInformationType1 or FileRenameInformationType2)
+            {
+                return NTStatus.STATUS_ACCESS_DENIED;
+            }
+        }
+
+        if (information is FileDispositionInformation dispInfo &&
+            handle is not null &&
+            _storageService is not null &&
+            _recycleBinEnabledProvider?.Invoke() == true &&
+            _handles.TryGetValue(handle, out var hInfo) &&
+            !string.IsNullOrWhiteSpace(_shareRootPath) &&
+            !ShareStorageService.IsInsideTrash(hInfo.Path))
+        {
+            var localTarget = Path.Combine(_shareRootPath, hInfo.Path.TrimStart('\\', '/'));
+            if (File.Exists(localTarget))
+            {
+                if (dispInfo.DeletePending)
+                {
+                    _pendingSoftDeleteHandles[handle] = hInfo;
+                }
+                else
+                {
+                    _pendingSoftDeleteHandles.TryRemove(handle, out _);
+                }
+                return NTStatus.STATUS_SUCCESS;
+            }
+        }
+
         var status = _inner.SetFileInformation(handle, information);
         if (status == NTStatus.STATUS_SUCCESS && handle is not null && _handles.TryGetValue(handle, out var info))
         {
@@ -310,7 +437,31 @@ public sealed class ObservableFileStore : INTFileStore
     public NTStatus FlushFileBuffers(object handle) => _inner.FlushFileBuffers(handle);
     public NTStatus LockFile(object handle, long byteOffset, long length, bool exclusiveLock) => _inner.LockFile(handle, byteOffset, length, exclusiveLock);
     public NTStatus UnlockFile(object handle, long byteOffset, long length) => _inner.UnlockFile(handle, byteOffset, length);
-    public NTStatus QueryDirectory(out List<QueryDirectoryFileInformation> result, object handle, string fileName, FileInformationClass informationClass) => _inner.QueryDirectory(out result, handle, fileName, informationClass);
+    public NTStatus QueryDirectory(out List<QueryDirectoryFileInformation> result, object handle, string fileName, FileInformationClass informationClass)
+    {
+        var status = _inner.QueryDirectory(out result, handle, fileName, informationClass);
+        if (_recycleBinEnabledProvider?.Invoke() == true &&
+            result is { Count: > 0 } &&
+            handle is not null &&
+            _handles.TryGetValue(handle, out var dirInfo) &&
+            string.IsNullOrEmpty(dirInfo.Path))
+        {
+            result.RemoveAll(entry => string.Equals(GetDirectoryEntryName(entry), ShareStorageService.TrashFolderName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return status;
+    }
+
+    private static string? GetDirectoryEntryName(QueryDirectoryFileInformation entry) => entry switch
+    {
+        FileIdBothDirectoryInformation e => e.FileName,
+        FileBothDirectoryInformation e => e.FileName,
+        FileFullDirectoryInformation e => e.FileName,
+        FileDirectoryInformation e => e.FileName,
+        FileIdFullDirectoryInformation e => e.FileName,
+        FileNamesInformation e => e.FileName,
+        _ => null
+    };
     public NTStatus GetFileInformation(out FileInformation result, object handle, FileInformationClass informationClass) => _inner.GetFileInformation(out result, handle, informationClass);
     public NTStatus GetFileSystemInformation(out FileSystemInformation result, FileSystemInformationClass informationClass) => _inner.GetFileSystemInformation(out result, informationClass);
     public NTStatus SetFileSystemInformation(FileSystemInformation information) => _inner.SetFileSystemInformation(information);

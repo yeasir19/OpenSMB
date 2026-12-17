@@ -1,14 +1,21 @@
 <#
 .SYNOPSIS
     Builds OpenSMB Windows Installers:
-      - dist\OpenSMB-Setup.exe      (Self-contained win-x64, zero prerequisites)
-      - dist\OpenSMB-Setup-Slim.exe (Framework-dependent win-x64, requires .NET 8 Desktop Runtime)
+      - dist\OpenSMB-Setup-x64.exe      (Self-contained win-x64, zero prerequisites)
+      - dist\OpenSMB-Setup-x64-Slim.exe (Framework-dependent win-x64, requires .NET 8 Desktop Runtime)
+      - dist\OpenSMB-Setup-x86.exe      (Self-contained win-x86, zero prerequisites)
+      - dist\OpenSMB-Setup-x86-Slim.exe (Framework-dependent win-x86, requires .NET 8 Desktop Runtime)
 .PARAMETER Mode
     All (default), Full, or Slim.
+.PARAMETER Arch
+    All (default), x64, or x86.
 #>
 param(
     [ValidateSet("All", "Full", "Slim")]
-    [string]$Mode = "All"
+    [string]$Mode = "All",
+
+    [ValidateSet("All", "x64", "x86")]
+    [string]$Arch = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,27 +39,28 @@ if (-not $iscc) {
     throw "Could not locate ISCC.exe. Please install Inno Setup 6 from https://jrsoftware.org/isdl.php and re-run this script."
 }
 
-function Build-Variant([bool]$Slim) {
+function Build-Variant([string]$TargetArch, [bool]$Slim) {
+    $rid = "win-$TargetArch"
     $suffix = if ($Slim) { "-Slim" } else { "" }
     $selfContained = if ($Slim) { "false" } else { "true" }
-    $svcDir = "publish\Service$suffix"
-    $uiDir = "publish\UI$suffix"
-    $setupFile = Join-Path $RepoRoot "dist\OpenSMB-Setup$suffix.exe"
+    $svcDir = "publish\Service-$TargetArch$suffix"
+    $uiDir = "publish\UI-$TargetArch$suffix"
+    $setupFile = Join-Path $RepoRoot "dist\OpenSMB-Setup-$TargetArch$suffix.exe"
 
     if (Test-Path $svcDir) { Remove-Item $svcDir -Recurse -Force }
     if (Test-Path $uiDir) { Remove-Item $uiDir -Recurse -Force }
 
-    Write-Host "=== Publishing OpenSMB.Service (win-x64, self-contained=$selfContained) ===" -ForegroundColor Cyan
+    Write-Host "=== Publishing OpenSMB.Service ($rid, self-contained=$selfContained) ===" -ForegroundColor Cyan
     dotnet publish src\OpenSMB.Service\OpenSMB.Service.csproj `
-        -c Release -r win-x64 --self-contained $selfContained `
+        -c Release -r $rid --self-contained $selfContained `
         -p:PublishSingleFile=false `
         -p:DebugType=none -p:DebugSymbols=false `
         -p:SatelliteResourceLanguages=en `
         -o $svcDir
 
-    Write-Host "=== Publishing OpenSMB.UI (win-x64, self-contained=$selfContained) ===" -ForegroundColor Cyan
+    Write-Host "=== Publishing OpenSMB.UI ($rid, self-contained=$selfContained) ===" -ForegroundColor Cyan
     dotnet publish src\OpenSMB.UI\OpenSMB.UI.csproj `
-        -c Release -r win-x64 --self-contained $selfContained `
+        -c Release -r $rid --self-contained $selfContained `
         -p:PublishSingleFile=false `
         -p:DebugType=none -p:DebugSymbols=false `
         -p:SatelliteResourceLanguages=en `
@@ -63,11 +71,12 @@ function Build-Variant([bool]$Slim) {
     }
 
     Write-Host "=== Compiling $setupFile ===" -ForegroundColor Cyan
+    $isccArgs = @("/DArch=$TargetArch")
     if ($Slim) {
-        & $iscc "/DSlimBuild" "installer\OpenSMB.iss"
-    } else {
-        & $iscc "installer\OpenSMB.iss"
+        $isccArgs += "/DSlimBuild"
     }
+    $isccArgs += "installer\OpenSMB.iss"
+    & $iscc @isccArgs
 
     $hash = (Get-FileHash -Path $setupFile -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -Path "$setupFile.sha256" -Value "$hash *$(Split-Path -Leaf $setupFile)" -Encoding ASCII
@@ -76,5 +85,8 @@ function Build-Variant([bool]$Slim) {
     Write-Host "READY: $setupFile ($sizeMb MB) | SHA-256: $hash" -ForegroundColor Green
 }
 
-if ($Mode -in @("All", "Full")) { Build-Variant -Slim $false }
-if ($Mode -in @("All", "Slim")) { Build-Variant -Slim $true }
+$arches = if ($Arch -eq "All") { @("x64", "x86") } else { @($Arch) }
+foreach ($a in $arches) {
+    if ($Mode -in @("All", "Full")) { Build-Variant -TargetArch $a -Slim $false }
+    if ($Mode -in @("All", "Slim")) { Build-Variant -TargetArch $a -Slim $true }
+}

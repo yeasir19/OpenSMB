@@ -101,9 +101,9 @@ public sealed class ConfigStore
             if (config.Server.AutoBanDurationMinutes <= 0) config.Server.AutoBanDurationMinutes = 15;
             bool needsMigrationSave = false;
             if (config.Server.FtpPassivePortStart == 50000 &&
-                (config.Server.FtpPassivePortEnd == 50050 || config.Server.FtpPassivePortEnd == 50099))
+                (config.Server.FtpPassivePortEnd == 50050 || config.Server.FtpPassivePortEnd == 50100))
             {
-                config.Server.FtpPassivePortEnd = 50100;
+                config.Server.FtpPassivePortEnd = 50099;
                 needsMigrationSave = true;
             }
             NormalizeFtpSettings(config.Server);
@@ -193,11 +193,13 @@ public sealed class ConfigStore
                     EnableFtpServer = incomingConfig.Server?.EnableFtpServer ?? false,
                     FtpPort = incomingConfig.Server?.FtpPort ?? 21,
                     FtpPassivePortStart = incomingConfig.Server?.FtpPassivePortStart ?? 50000,
-                    FtpPassivePortEnd = incomingConfig.Server?.FtpPassivePortEnd ?? 50100,
+                    FtpPassivePortEnd = incomingConfig.Server?.FtpPassivePortEnd ?? 50099,
                     RequireFtps = incomingConfig.Server?.RequireFtps ?? false,
+                    FtpDefaultShare = (incomingConfig.Server?.FtpDefaultShare ?? string.Empty).Trim(),
                     EnableSilentAutoUpdate = incomingConfig.Server?.EnableSilentAutoUpdate ?? false,
                     AutoUpdateHour = Math.Clamp(incomingConfig.Server?.AutoUpdateHour ?? 3, 0, 23),
-                    AutoUpdateMinute = Math.Clamp(incomingConfig.Server?.AutoUpdateMinute ?? 0, 0, 59)
+                    AutoUpdateMinute = Math.Clamp(incomingConfig.Server?.AutoUpdateMinute ?? 0, 0, 59),
+                    PreventSleepDuringTransfers = incomingConfig.Server?.PreventSleepDuringTransfers ?? false
                 },
                 Users = new List<UserConfig>(),
                 Groups = new List<GroupConfig>(),
@@ -266,6 +268,7 @@ public sealed class ConfigStore
                 {
                     Name = groupName,
                     Description = (g.Description ?? string.Empty).Trim(),
+                    IsEnabled = g.IsEnabled,
                     Members = (g.Members ?? new List<string>())
                         .Where(x => !string.IsNullOrWhiteSpace(x) && validUsernames.Contains(x.Trim()))
                         .Select(x => x.Trim())
@@ -313,7 +316,10 @@ public sealed class ConfigStore
                         .ToList(),
                     AllowAllAuthenticatedRead = s.AllowAllAuthenticatedRead,
                     AllowAllAuthenticatedWrite = s.AllowAllAuthenticatedWrite,
-                    IsEnabled = s.IsEnabled
+                    IsEnabled = s.IsEnabled,
+                    QuotaGb = Math.Max(0, s.QuotaGb),
+                    EnableRecycleBin = s.EnableRecycleBin,
+                    RecycleBinRetentionDays = Math.Clamp(s.RecycleBinRetentionDays, 0, 3650)
                 });
             }
 
@@ -351,9 +357,11 @@ public sealed class ConfigStore
                 FtpPassivePortStart = source.Server.FtpPassivePortStart,
                 FtpPassivePortEnd = source.Server.FtpPassivePortEnd,
                 RequireFtps = source.Server.RequireFtps,
+                FtpDefaultShare = (source.Server.FtpDefaultShare ?? string.Empty).Trim(),
                 EnableSilentAutoUpdate = source.Server.EnableSilentAutoUpdate,
                 AutoUpdateHour = source.Server.AutoUpdateHour,
-                AutoUpdateMinute = source.Server.AutoUpdateMinute
+                AutoUpdateMinute = source.Server.AutoUpdateMinute,
+                PreventSleepDuringTransfers = source.Server.PreventSleepDuringTransfers
             },
             Users = source.Users.Select(u => new UserConfig
             {
@@ -369,6 +377,7 @@ public sealed class ConfigStore
             {
                 Name = g.Name,
                 Description = g.Description,
+                IsEnabled = g.IsEnabled,
                 Members = new List<string>(g.Members ?? new List<string>())
             }).ToList(),
             Shares = source.Shares.Select(s => new ShareConfig
@@ -381,7 +390,10 @@ public sealed class ConfigStore
                 ReadWriteGroups = new List<string>(s.ReadWriteGroups ?? new List<string>()),
                 AllowAllAuthenticatedRead = s.AllowAllAuthenticatedRead,
                 AllowAllAuthenticatedWrite = s.AllowAllAuthenticatedWrite,
-                IsEnabled = s.IsEnabled
+                IsEnabled = s.IsEnabled,
+                QuotaGb = Math.Max(0, s.QuotaGb),
+                EnableRecycleBin = s.EnableRecycleBin,
+                RecycleBinRetentionDays = Math.Clamp(s.RecycleBinRetentionDays, 0, 3650)
             }).ToList()
         };
     }
@@ -537,7 +549,8 @@ public sealed class ConfigStore
     {
         server.FtpPort = server.FtpPort is >= 1 and <= 65535 ? server.FtpPort : 21;
         server.FtpPassivePortStart = Math.Clamp(server.FtpPassivePortStart <= 0 ? 50000 : server.FtpPassivePortStart, 1024, 65535);
-        server.FtpPassivePortEnd = Math.Clamp(server.FtpPassivePortEnd <= 0 ? Math.Max(server.FtpPassivePortStart, 50100) : server.FtpPassivePortEnd, server.FtpPassivePortStart, 65535);
+        server.FtpPassivePortEnd = Math.Clamp(server.FtpPassivePortEnd <= 0 ? Math.Max(server.FtpPassivePortStart, 50099) : server.FtpPassivePortEnd, server.FtpPassivePortStart, 65535);
+        server.FtpDefaultShare = (server.FtpDefaultShare ?? string.Empty).Trim();
         server.AutoUpdateHour = Math.Clamp(server.AutoUpdateHour, 0, 23);
         server.AutoUpdateMinute = Math.Clamp(server.AutoUpdateMinute, 0, 59);
     }
