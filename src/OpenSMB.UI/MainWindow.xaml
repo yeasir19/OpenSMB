@@ -1573,7 +1573,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                     <TextBlock Text="OpenSMB" FontSize="24" FontWeight="Bold" Foreground="White"/>
                                     <Border Background="#1D4ED8" CornerRadius="6" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="AboutVersionText" Text="v1.6.1" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
+                                        <TextBlock x:Name="AboutVersionText" Text="v1.6.2" FontSize="12" FontWeight="SemiBold" Foreground="White"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="Turn any Windows PC into a fast, easy-to-manage local file server and NAS with unlimited connected devices" FontSize="14" Foreground="#E2E8F0" TextWrapping="Wrap" Margin="0,0,0,10"/>
@@ -1638,13 +1638,13 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10">
                                 <TextBlock Text="What's New" FontSize="15" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
                                 <Border Background="#064E3B" CornerRadius="6" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="v1.6.1" FontSize="11" FontWeight="SemiBold" Foreground="#6EE7B7"/>
+                                    <TextBlock Text="v1.6.2" FontSize="11" FontWeight="SemiBold" Foreground="#6EE7B7"/>
                                 </Border>
                             </StackPanel>
                             <TextBlock FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" LineHeight="22">
-                                <Run Text="• macOS Finder Compatibility Fix: " FontWeight="SemiBold" Foreground="White"/><Run Text="Resolved macOS Finder Error -36 during SMB file copies by handling Extended Attributes / Security metadata cleanly and bypassing Recycle Bin interception on Apple sidecar files."/><LineBreak/>
-                                <Run Text="• Automatic Port 445 Recovery (No Reboot Needed): " FontWeight="SemiBold" Foreground="White"/><Run Text="Automatically stops and disables Windows kernel SMB drivers (LanmanServer, srv, srv2, and srvnet) on startup or Start Server so Port 445 reclaims cleanly without restarting your PC."/><LineBreak/>
-                                <Run Text="• Built on v1.6.0 NAS Suite: " FontWeight="SemiBold" Foreground="White"/><Run Text="Includes Dual x64/x86 installers, per-share quotas, client-hidden _Trash, disk health bars, IoT FTP uploads, and Sleep Guard."/>
+                                <Run Text="• Reliable Windows System Tray Startup: " FontWeight="SemiBold" Foreground="White"/><Run Text="Uses an elevated Task Scheduler logon trigger (InteractiveToken + HighestAvailable) with automatic legacy Run-key migration so OpenSMB launches silently in the System Tray on Windows startup without UAC blocking."/><LineBreak/>
+                                <Run Text="• macOS Finder &amp; Automatic Port 445 Recovery (v1.6.1): " FontWeight="SemiBold" Foreground="White"/><Run Text="Includes the macOS Finder Error -36 compatibility fix and automatic kernel srvnet Port 445 reclamation without needing a reboot."/><LineBreak/>
+                                <Run Text="• Built on v1.6.0 NAS Suite: " FontWeight="SemiBold" Foreground="White"/><Run Text="Dual x64/x86 installers, per-share quotas, client-hidden _Trash, disk health bars, IoT FTP uploads, and Sleep Guard."/>
                             </TextBlock>
                         </StackPanel>
                     </Border>

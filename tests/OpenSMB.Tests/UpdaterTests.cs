@@ -380,4 +380,98 @@ public sealed class UpdaterTests
         Assert.False(GitHubUpdaterService.IsNewerVersion("v1.6.0", "v1.6.0"));
         Assert.False(GitHubUpdaterService.IsNewerVersion("v1.6.0-beta.1", "v1.5.9"));
     }
+
+    [Fact]
+    public void WindowsStartupManager_BuildsElevatedTrayXml_AndMigratesLegacyRunKey()
+    {
+        var xml = WindowsStartupManager.BuildLogonTaskXml(
+            @"C:\Program Files\OpenSMB\UI\OpenSMB.UI.exe",
+            "--minimized",
+            @"MYPC\Yeasir");
+
+        Assert.Contains("<LogonType>InteractiveToken</LogonType>", xml);
+        Assert.Contains("<RunLevel>HighestAvailable</RunLevel>", xml);
+        Assert.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", xml);
+        Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml);
+        Assert.Contains("<Command>C:\\Program Files\\OpenSMB\\UI\\OpenSMB.UI.exe</Command>", xml);
+        Assert.Contains("<Arguments>--minimized</Arguments>", xml);
+
+        var testId = Guid.NewGuid().ToString("N");
+        var prefsPath = $@"Software\OpenSMB.Test.{testId}";
+        var runPath = $@"Software\OpenSMB.RunTest.{testId}";
+        var taskExists = false;
+        string? registeredXml = null;
+        var commands = new List<string>();
+
+        try
+        {
+            // Simulate legacy v1.6.1 install: StartupConfigured=1 + broken HKCU\Run\OpenSMB entry
+            using (var pk = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(prefsPath))
+            {
+                pk.SetValue(WindowsStartupManager.StartupConfiguredValueName, 1, Microsoft.Win32.RegistryValueKind.DWord);
+            }
+            using (var rk = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(runPath))
+            {
+                rk.SetValue(WindowsStartupManager.LegacyRunValueName, "\"C:\\Program Files\\OpenSMB\\UI\\OpenSMB.UI.exe\" --minimized");
+            }
+
+            var mgr = new WindowsStartupManager(
+                prefsPath: prefsPath,
+                runPath: runPath,
+                runSchtasks: args =>
+                {
+                    commands.Add(args);
+                    if (args.StartsWith("/Create", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var m = System.Text.RegularExpressions.Regex.Match(args, @"/XML\s+""([^""]+)""");
+                        registeredXml = m.Success && System.IO.File.Exists(m.Groups[1].Value)
+                            ? System.IO.File.ReadAllText(m.Groups[1].Value)
+                            : null;
+                        taskExists = true;
+                        return (0, "SUCCESS", string.Empty);
+                    }
+                    if (args.StartsWith("/Query", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return taskExists
+                            ? (0, registeredXml ?? string.Empty, string.Empty)
+                            : (1, string.Empty, "ERROR: The system cannot find the file specified.");
+                    }
+                    if (args.StartsWith("/Delete", StringComparison.OrdinalIgnoreCase))
+                    {
+                        taskExists = false;
+                        registeredXml = null;
+                        return (0, "SUCCESS", string.Empty);
+                    }
+                    return (0, string.Empty, string.Empty);
+                },
+                getProcessPath: () => @"C:\Program Files\OpenSMB\UI\OpenSMB.UI.exe",
+                getCurrentUserId: () => @"MYPC\Yeasir");
+
+            Assert.True(mgr.IsEnabled());
+            mgr.EnsureConfigured();
+
+            // Legacy Run entry must be removed and replaced with elevated scheduled task
+            using (var rkAfter = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(runPath))
+            {
+                Assert.Null(rkAfter?.GetValue(WindowsStartupManager.LegacyRunValueName));
+            }
+            Assert.True(taskExists);
+            Assert.NotNull(registeredXml);
+            Assert.Contains("--minimized", registeredXml);
+            Assert.True(mgr.IsEnabled());
+
+            // Toggling off removes task and remembers disabled preference across EnsureConfigured
+            mgr.SetEnabled(false);
+            Assert.False(taskExists);
+            Assert.False(mgr.IsEnabled());
+            mgr.EnsureConfigured();
+            Assert.False(taskExists);
+            Assert.False(mgr.IsEnabled());
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(prefsPath, throwOnMissingSubKey: false);
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(runPath, throwOnMissingSubKey: false);
+        }
+    }
 }

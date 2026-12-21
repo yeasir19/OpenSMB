@@ -30,15 +30,12 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.6.1";
+    private const string AppVersion = "v1.6.2";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
     private const string PolarCheckoutUrl = "https://buy.polar.sh/polar_cl_HoCEREdnHQFiqCIewhburL5ZCkMP22tll3BD21lIMN7";
     private const string RegistryPrefsPath = @"Software\OpenSMB";
-    private const string RegistryRunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValueName = "OpenSMB";
-    private const string StartupConfiguredValueName = "StartupConfigured";
     private const string SkippedVersionValueName = "SkippedUpdateVersion";
     private static readonly char[] InvalidShareChars = { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
 
@@ -366,14 +363,20 @@ public partial class MainWindow : Window
         if (App.StartMinimized)
         {
             ShowInTaskbar = false;
+            ShowActivated = false;
             WindowState = WindowState.Minimized;
-            Hide();
+            Opacity = 0;
         }
 
         SourceInitialized += (_, _) => AttachHwndFileDropHook();
 
         Loaded += async (_, _) =>
         {
+            if (App.StartMinimized)
+            {
+                Hide();
+                Opacity = 1;
+            }
             ConfigureUiPiFileDrop();
             AttachGridColumnWidthListeners();
             _layoutReady = true;
@@ -545,7 +548,9 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            Opacity = 1;
             ShowInTaskbar = true;
+            ShowActivated = true;
             Show();
             EnsureWindowOnScreen();
             WindowState = _preferredWindowState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
@@ -4549,49 +4554,14 @@ public partial class MainWindow : Window
 
     private static void EnsureDefaultWindowsStartupPreference()
     {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(RegistryPrefsPath);
-            if (key.GetValue(StartupConfiguredValueName) is null)
-            {
-                SetWindowsStartupEnabled(true);
-            }
-        }
-        catch { }
+        _ = Task.Run(() => WindowsStartupManager.Default.EnsureConfigured());
     }
 
-    private static bool IsWindowsStartupEnabled()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistryRunPath);
-            return key?.GetValue(RunValueName) is not null;
-        }
-        catch
-        {
-            return true;
-        }
-    }
+    private static bool IsWindowsStartupEnabled() =>
+        WindowsStartupManager.Default.IsEnabled();
 
-    private static void SetWindowsStartupEnabled(bool enabled)
-    {
-        try
-        {
-            using var prefsKey = Registry.CurrentUser.CreateSubKey(RegistryPrefsPath);
-            prefsKey.SetValue(StartupConfiguredValueName, 1, RegistryValueKind.DWord);
-
-            using var runKey = Registry.CurrentUser.CreateSubKey(RegistryRunPath);
-            if (enabled && !string.IsNullOrEmpty(Environment.ProcessPath))
-            {
-                runKey.SetValue(RunValueName, $"\"{Environment.ProcessPath}\" --minimized");
-            }
-            else
-            {
-                runKey.DeleteValue(RunValueName, throwOnMissingValue: false);
-            }
-        }
-        catch { }
-    }
+    private static void SetWindowsStartupEnabled(bool enabled) =>
+        WindowsStartupManager.Default.SetEnabled(enabled);
 
     // --- Activity Logs ---
     private async Task RefreshLogsAsync()

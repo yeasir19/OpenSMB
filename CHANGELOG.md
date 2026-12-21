@@ -2,6 +2,14 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.6.2] - 2026-12-21
+
+### Fixed
+- **Windows System Tray Auto-Startup (`WindowsStartupManager`, `MainWindow`, `OpenSMB.iss`):**
+  - Fixed `"Start OpenSMB in System Tray on Windows startup"` silently failing to launch after reboot because Windows UAC blocks `requireAdministrator` executables from running via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+  - Replaced Registry `Run` with an elevated Windows Task Scheduler logon task (`OpenSMB Tray Startup`, `InteractiveToken` + `HighestAvailable`, 3-second logon delay, battery/timeout restrictions disabled) and automatically migrates/removes legacy `Run\OpenSMB` entries on startup.
+  - Prevented `--minimized` startup window flash (`ShowActivated = false`, `Opacity = 0` until hidden in `Loaded`) and cleaned up the startup scheduled task + legacy Registry entry during uninstall.
+
 ## [v1.6.1] - 2026-12-21
 
 ### Fixed

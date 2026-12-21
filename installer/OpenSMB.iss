@@ -3,7 +3,7 @@
 ; Pass /DArch=x64 or /DArch=x86 and optional /DSlimBuild to ISCC.exe
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.6.1"
+#define MyAppVersion "1.6.2"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"
@@ -94,6 +94,8 @@ Filename: "{app}\UI\{#MyAppExeName}"; Flags: nowait shellexec; Check: ShouldSile
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM OpenSMB.UI.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillOpenSMBUI"
+Filename: "schtasks.exe"; Parameters: "/Delete /TN ""OpenSMB Tray Startup"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteOpenSMBStartupTask"
+Filename: "reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v ""OpenSMB"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteOpenSMBLegacyRun"
 Filename: "sc.exe"; Parameters: "stop OpenSMBService"; Flags: runhidden waituntilterminated; RunOnceId: "StopOpenSMB"
 Filename: "sc.exe"; Parameters: "delete OpenSMBService"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteOpenSMB"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Scripts\Restore-WindowsSharing.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RestoreWinSharing"
