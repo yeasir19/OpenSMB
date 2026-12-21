@@ -167,6 +167,7 @@ You can also star the repository, report issues, or sponsor directly via **[Pola
 ## Documentation & Community
 
 - [Changelog](CHANGELOG.md)
+- [Privacy Policy](PRIVACY.md)
 - [Security Policy](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
