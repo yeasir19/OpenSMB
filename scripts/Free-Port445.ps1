@@ -16,11 +16,16 @@ if ($svc) {
     Write-Host "      LanmanServer disabled." -ForegroundColor Green
 }
 
+& sc.exe config srv start= disabled 2>$null | Out-Null
+& sc.exe stop srv 2>$null | Out-Null
 & sc.exe config srv2 start= disabled | Out-Null
 & sc.exe stop srv2 | Out-Null
 & sc.exe config srvnet start= disabled | Out-Null
 & sc.exe stop srvnet | Out-Null
-Start-Sleep -Seconds 1
+if ((Get-Service -Name "srvnet" -ErrorAction SilentlyContinue).Status -ne "Stopped") {
+    & net.exe stop srvnet /y 2>$null | Out-Null
+}
+Start-Sleep -Seconds 2
 
 $port445 = Get-NetTCPConnection -LocalPort 445 -State Listen -ErrorAction SilentlyContinue
 if ($port445) {

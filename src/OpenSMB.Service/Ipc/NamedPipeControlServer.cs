@@ -123,7 +123,7 @@ public sealed class NamedPipeControlServer
                 return reload.Success ? PipeResponse.Ok(_engine.GetStatus(), reload.Message) : PipeResponse.Fail(reload.Message);
 
             case PipeCommands.StartServer:
-                var start = _engine.Start();
+                var start = _engine.Start(forceFreePort: true);
                 return start.Success ? PipeResponse.Ok(_engine.GetStatus(), start.Message) : PipeResponse.Fail(start.Message);
 
             case PipeCommands.StopServer:

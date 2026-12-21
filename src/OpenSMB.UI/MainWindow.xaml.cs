@@ -30,7 +30,7 @@ namespace OpenSMB.UI;
 
 public partial class MainWindow : Window
 {
-    private const string AppVersion = "v1.6.0";
+    private const string AppVersion = "v1.6.1";
     private const string GitHubRepoUrl = "https://github.com/yeasir19/OpenSMB";
     private const string GitHubReleasesUrl = "https://github.com/yeasir19/OpenSMB/releases";
     private const string GitHubIssuesUrl = "https://github.com/yeasir19/OpenSMB/issues";
@@ -515,7 +515,7 @@ public partial class MainWindow : Window
         toggleServerItem.Click += async (_, _) => await Dispatcher.InvokeAsync(async () =>
         {
             var cmd = _isServerRunning ? PipeCommands.StopServer : PipeCommands.StartServer;
-            await _pipe.SendCommandAsync(cmd);
+            await _pipe.SendCommandAsync(cmd, timeoutMs: 25000);
             await RefreshStatusAsync();
         });
 
@@ -2113,7 +2113,7 @@ public partial class MainWindow : Window
 
         if (await AutoSaveAndApplyAsync())
         {
-            var startResp = await _pipe.SendCommandAsync(PipeCommands.StartServer);
+            var startResp = await _pipe.SendCommandAsync(PipeCommands.StartServer, timeoutMs: 25000);
             if (!startResp.Success)
             {
                 await ShowInfoAsync("Server Start", startResp.Message);
@@ -2126,7 +2126,7 @@ public partial class MainWindow : Window
     private async void StartStopBtn_Click(object sender, RoutedEventArgs e)
     {
         var cmd = _isServerRunning ? PipeCommands.StopServer : PipeCommands.StartServer;
-        var resp = await _pipe.SendCommandAsync(cmd);
+        var resp = await _pipe.SendCommandAsync(cmd, timeoutMs: 25000);
         if (!resp.Success)
         {
             await ShowInfoAsync("Server Control", resp.Message);
@@ -3502,7 +3502,7 @@ public partial class MainWindow : Window
         bool saved = await AutoSaveAndApplyAsync();
         if (saved && _importFromSetup && !_isServerRunning)
         {
-            var startResp = await _pipe.SendCommandAsync(PipeCommands.StartServer);
+            var startResp = await _pipe.SendCommandAsync(PipeCommands.StartServer, timeoutMs: 25000);
             if (!startResp.Success)
             {
                 await ShowInfoAsync("Server Start", startResp.Message);

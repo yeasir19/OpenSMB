@@ -3,7 +3,7 @@
 ; Pass /DArch=x64 or /DArch=x86 and optional /DSlimBuild to ISCC.exe
 
 #define MyAppName "OpenSMB"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.6.1"
 #define MyAppPublisher "OpenSMB"
 #define MyAppExeName "OpenSMB.UI.exe"
 #define MyAppId "{{B8E4A1D2-9C3F-4E7A-8B5D-1F2E3D4C5B6A}"

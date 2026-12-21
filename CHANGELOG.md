@@ -2,6 +2,17 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.6.1] - 2026-12-21
+
+### Fixed
+- **macOS Finder SMB File Copy (`Error code -36`) (`ObservableFileStore`):**
+  - Masked `SupportsExtendedAttributes` and `PersistentACLs` from `FileFsAttributeInformation` (while preserving `NamedStreams`), mapped unsupported `FileFullEaInformation` queries to `STATUS_NO_EAS_ON_FILE` (`0xC0000052`), and gracefully acknowledged `SetFileInformation(FileFullEAInformation)` and `SetSecurityInformation` requests so macOS Finder copies succeed out of the box without needing Terminal workarounds (`DSDontWriteNetworkStores`).
+  - Excluded macOS metadata/temporary sidecar files (`._*`, `.DS_Store`, `.TemporaryItems`, `.Trashes`, `.fseventsd`, `.Spotlight-V100`, `.smbdelete*`) from `_Trash` soft-delete interception so Finder replaces and cleans up temp files immediately without interfering with copy workflows.
+- **Automatic Port 445 Reclamation Without Reboot (`Port445Manager`, `OpenSmbServerEngine`, `NamedPipeControlServer`):**
+  - Fixed `Port445Manager.FreePort445` leaving Windows kernel `srvnet.sys` running on `PID 4`; it now cleanly stops and disables `LanmanServer`, `srv` (SMB1 if present), `srv2`, and `srvnet` (including running dependents and polling kernel TCP release) and symmetrically restores them in `RestoreWindowsSharing()`.
+  - Updated `OpenSmbServerEngine.Start` and UI `StartServer` commands (`25s` pipe connect timeout + automatic retry on `SocketException`) so reopening/starting OpenSMB automatically reclaims Port 445 whenever `srvnet` re-acquires it—eliminating false `"Reboot once to release it completely"` prompts.
+  - Logged `SMBLibrary` `Severity.Verbose` command failures to `LogDebug` for clearer diagnostics.
+
 ## [v1.6.0] - 2026-12-17
 
 ### Added

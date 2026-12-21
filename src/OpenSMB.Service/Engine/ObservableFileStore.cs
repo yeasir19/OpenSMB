@@ -95,6 +95,7 @@ public sealed class TransferStats
 /// </summary>
 public sealed class ObservableFileStore : INTFileStore
 {
+    private const NTStatus StatusNoEasOnFile = (NTStatus)0xC0000052;
     private readonly string _shareName;
     private readonly string _shareRootPath;
     private readonly INTFileStore _inner;
@@ -261,7 +262,8 @@ public sealed class ObservableFileStore : INTFileStore
         bool interceptDeleteOnClose =
             recycleBinActive &&
             createOptions.HasFlag(CreateOptions.FILE_DELETE_ON_CLOSE) &&
-            !isInsideTrash;
+            !isInsideTrash &&
+            !IsMacMetadataOrTempPath(path);
         var effectiveOptions = interceptDeleteOnClose
             ? (createOptions & ~CreateOptions.FILE_DELETE_ON_CLOSE)
             : createOptions;
@@ -397,7 +399,8 @@ public sealed class ObservableFileStore : INTFileStore
             _recycleBinEnabledProvider?.Invoke() == true &&
             _handles.TryGetValue(handle, out var hInfo) &&
             !string.IsNullOrWhiteSpace(_shareRootPath) &&
-            !ShareStorageService.IsInsideTrash(hInfo.Path))
+            !ShareStorageService.IsInsideTrash(hInfo.Path) &&
+            !IsMacMetadataOrTempPath(hInfo.Path))
         {
             var localTarget = Path.Combine(_shareRootPath, hInfo.Path.TrimStart('\\', '/'));
             if (File.Exists(localTarget))
@@ -415,6 +418,12 @@ public sealed class ObservableFileStore : INTFileStore
         }
 
         var status = _inner.SetFileInformation(handle, information);
+        if (information is FileFullEAInformation &&
+            status is NTStatus.STATUS_INVALID_INFO_CLASS or NTStatus.STATUS_NOT_SUPPORTED or NTStatus.STATUS_INVALID_DEVICE_REQUEST)
+        {
+            // NTDirectoryFileSystem cannot set EAs via NtSetInformationFile; acknowledge gracefully so macOS Finder copies do not abort with Error -36.
+            return NTStatus.STATUS_SUCCESS;
+        }
         if (status == NTStatus.STATUS_SUCCESS && handle is not null && _handles.TryGetValue(handle, out var info))
         {
             if (information is FileDispositionInformation disp && disp.DeletePending)
@@ -462,11 +471,77 @@ public sealed class ObservableFileStore : INTFileStore
         FileNamesInformation e => e.FileName,
         _ => null
     };
-    public NTStatus GetFileInformation(out FileInformation result, object handle, FileInformationClass informationClass) => _inner.GetFileInformation(out result, handle, informationClass);
-    public NTStatus GetFileSystemInformation(out FileSystemInformation result, FileSystemInformationClass informationClass) => _inner.GetFileSystemInformation(out result, informationClass);
+    public NTStatus GetFileInformation(out FileInformation result, object handle, FileInformationClass informationClass)
+    {
+        var status = _inner.GetFileInformation(out result, handle, informationClass);
+        if (informationClass == FileInformationClass.FileFullEaInformation &&
+            status is NTStatus.STATUS_INVALID_INFO_CLASS or NTStatus.STATUS_NOT_SUPPORTED or NTStatus.STATUS_NOT_IMPLEMENTED)
+        {
+            result = null!;
+            return StatusNoEasOnFile;
+        }
+
+        return status;
+    }
+
+    public NTStatus GetFileSystemInformation(out FileSystemInformation result, FileSystemInformationClass informationClass)
+    {
+        var status = _inner.GetFileSystemInformation(out result, informationClass);
+        if (status == NTStatus.STATUS_SUCCESS &&
+            informationClass == FileSystemInformationClass.FileFsAttributeInformation &&
+            result is FileFsAttributeInformation attrInfo)
+        {
+            // NTDirectoryFileSystem cannot query/set Extended Attributes or NTFS Security Descriptors.
+            // Mask those advertisement flags so macOS Finder uses normal SMB/AppleDouble file operations cleanly.
+            attrInfo.FileSystemAttributes &= ~(FileSystemAttributes.SupportsExtendedAttributes | FileSystemAttributes.PersistentACLs);
+        }
+
+        return status;
+    }
+
     public NTStatus SetFileSystemInformation(FileSystemInformation information) => _inner.SetFileSystemInformation(information);
     public NTStatus GetSecurityInformation(out SecurityDescriptor result, object handle, SecurityInformation securityInformation) => _inner.GetSecurityInformation(out result, handle, securityInformation);
-    public NTStatus SetSecurityInformation(object handle, SecurityInformation securityInformation, SecurityDescriptor securityDescriptor) => _inner.SetSecurityInformation(handle, securityInformation, securityDescriptor);
+    public NTStatus SetSecurityInformation(object handle, SecurityInformation securityInformation, SecurityDescriptor securityDescriptor)
+    {
+        var status = _inner.SetSecurityInformation(handle, securityInformation, securityDescriptor);
+        if (status is NTStatus.STATUS_INVALID_DEVICE_REQUEST or NTStatus.STATUS_NOT_SUPPORTED)
+        {
+            return NTStatus.STATUS_SUCCESS;
+        }
+
+        return status;
+    }
+
+    private static bool IsMacMetadataOrTempPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var normalized = path.Replace('/', '\\').TrimStart('\\');
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        var parts = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            if (part.Equals(".TemporaryItems", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(".Trashes", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(".fseventsd", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(".Spotlight-V100", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        var leaf = parts[^1];
+        return leaf.StartsWith("._", StringComparison.Ordinal) ||
+               leaf.StartsWith(".smbdelete", StringComparison.OrdinalIgnoreCase) ||
+               leaf.Equals(".DS_Store", StringComparison.OrdinalIgnoreCase);
+    }
     public NTStatus NotifyChange(out object ioRequest, object handle, NotifyChangeFilter completionFilter, bool watchTree, int outputBufferSize, OnNotifyChangeCompleted onNotifyChangeCompleted, object context) =>
         _inner.NotifyChange(out ioRequest, handle, completionFilter, watchTree, outputBufferSize, onNotifyChangeCompleted, context);
     public NTStatus Cancel(object ioRequest) => _inner.Cancel(ioRequest);

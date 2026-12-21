@@ -626,4 +626,73 @@ public sealed class ServiceEngineTests : IDisposable
 
         Assert.Equal(new uint[] { 0x80000001u, 0x80000000u }, recordedFlags);
     }
+
+    [Fact]
+    public void ObservableFileStore_HandlesMacOsFinderAttributesEAsAndMetadataDeletes()
+    {
+        var root = Path.Combine(_tempDir, "MacShare");
+        Directory.CreateDirectory(root);
+
+        var storage = new ShareStorageService(NullLogger.Instance);
+        var stats = new TransferStats();
+        var raw = new SMBLibrary.Win32.NTDirectoryFileSystem(root);
+        var store = new ObservableFileStore(
+            "MacShare",
+            root,
+            raw,
+            stats,
+            minFreeDiskBytesProvider: () => 0,
+            logger: NullLogger.Instance,
+            storageService: storage,
+            maxShareQuotaBytesProvider: () => 0,
+            recycleBinEnabledProvider: () => true);
+
+        // 1. Extended Attributes & PersistentACLs are masked from FileFsAttributeInformation while keeping NamedStreams
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.GetFileSystemInformation(out var fsInfo, FileSystemInformationClass.FileFsAttributeInformation));
+        var attrInfo = Assert.IsType<FileFsAttributeInformation>(fsInfo);
+        Assert.False(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.SupportsExtendedAttributes));
+        Assert.False(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.PersistentACLs));
+        Assert.True(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.NamedStreams));
+
+        var sec = new SecurityContext("alice", "192.168.1.20", null!, null!, null!);
+
+        // 2. Create normal file, verify FileFullEaInformation query returns STATUS_NO_EAS_ON_FILE & EA/Security set succeed gracefully
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hFile,
+            out _,
+            "photo.jpg",
+            AccessMask.GENERIC_READ | AccessMask.GENERIC_WRITE | AccessMask.WRITE_DAC,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_CREATE,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.WriteFile(out _, hFile, 0, new byte[] { 1, 2, 3, 4 }));
+
+        Assert.Equal((NTStatus)0xC0000052, store.GetFileInformation(out _, hFile, FileInformationClass.FileFullEaInformation));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetFileInformation(hFile, new FileFullEAInformation()));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetSecurityInformation(hFile, SecurityInformation.DACL_SECURITY_INFORMATION, new SecurityDescriptor()));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hFile));
+
+        // 3. macOS metadata sidecars (._photo.jpg, .DS_Store) bypass _Trash so Finder temp/metadata deletes cleanly immediately
+        foreach (var metaName in new[] { "._photo.jpg", ".DS_Store" })
+        {
+            Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+                out var hMeta,
+                out _,
+                metaName,
+                AccessMask.GENERIC_WRITE | AccessMask.DELETE,
+                FileAttributes.Normal,
+                ShareAccess.Read | ShareAccess.Write | ShareAccess.Delete,
+                CreateDisposition.FILE_CREATE,
+                CreateOptions.FILE_NON_DIRECTORY_FILE,
+                sec));
+            Assert.Equal(NTStatus.STATUS_SUCCESS, store.WriteFile(out _, hMeta, 0, new byte[] { 9, 8, 7 }));
+            Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetFileInformation(hMeta, new FileDispositionInformation { DeletePending = true }));
+            Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hMeta));
+            Assert.False(File.Exists(Path.Combine(root, metaName)));
+        }
+
+        Assert.False(Directory.Exists(Path.Combine(root, "_Trash")));
+    }
 }

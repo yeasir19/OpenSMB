@@ -115,7 +115,7 @@ public sealed class OpenSmbServerEngine : IDisposable
         }
     }
 
-    public (bool Success, string Message) Start()
+    public (bool Success, string Message) Start(bool forceFreePort = false)
     {
         lock (_sync)
         {
@@ -141,18 +141,21 @@ public sealed class OpenSmbServerEngine : IDisposable
                 return (false, _lastError);
             }
 
-            if (settings.AutoFreePort445)
+            var portState = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort);
+            bool lanmanAlreadyInactive = !string.Equals(portState.LanmanServerStatus, "Running", StringComparison.OrdinalIgnoreCase);
+            bool shouldFreePort = portState.IsPortBusy &&
+                                  portState.OwningPid != Environment.ProcessId &&
+                                  (forceFreePort || settings.AutoFreePort445 || (portState.OwningPid == 4 && lanmanAlreadyInactive));
+            if (shouldFreePort)
             {
-                var portState = _port445Manager.InspectPort445(ConfigStore.FixedSmbPort);
-                if (portState.IsPortBusy && portState.OwningPid != Environment.ProcessId)
+                _logger.LogInformation("Reclaiming TCP Port {Port} before starting OpenSMB (owning PID: {Pid}, LanmanServer: {LanmanStatus}).",
+                    ConfigStore.FixedSmbPort, portState.OwningPid, portState.LanmanServerStatus);
+                var freeResult = _port445Manager.FreePort445(ConfigStore.FixedSmbPort);
+                if (!freeResult.Success)
                 {
-                    var freeResult = _port445Manager.FreePort445(ConfigStore.FixedSmbPort);
-                    if (!freeResult.Success)
-                    {
-                        _lastError = freeResult.Message;
-                        _logger.LogWarning("{Message}", freeResult.Message);
-                        return (false, freeResult.Message);
-                    }
+                    _lastError = freeResult.Message;
+                    _logger.LogWarning("{Message}", freeResult.Message);
+                    return (false, freeResult.Message);
                 }
             }
 
@@ -211,20 +214,44 @@ public sealed class OpenSmbServerEngine : IDisposable
                     {
                         _logger.LogInformation("[SMB:{Severity}] {Source}: {Message}", sev, entry.Source, entry.Message);
                     }
+                    else if (entry.Message.Contains("failed.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logger.LogDebug("[SMB:{Severity}] {Source}: {Message}", sev, entry.Source, entry.Message);
+                    }
                 };
 
                 TimeSpan? idleTimeout = settings.IdleTimeoutMinutes > 0
                     ? TimeSpan.FromMinutes(settings.IdleTimeoutMinutes)
                     : null;
 
-                _server.Start(
-                    bindIp,
-                    SMBTransportType.DirectTCPTransport,
-                    settings.EnableSmb1,
-                    settings.EnableSmb2,
-                    settings.EnableSmb3,
-                    idleTimeout
-                );
+                try
+                {
+                    _server.Start(
+                        bindIp,
+                        SMBTransportType.DirectTCPTransport,
+                        settings.EnableSmb1,
+                        settings.EnableSmb2,
+                        settings.EnableSmb3,
+                        idleTimeout
+                    );
+                }
+                catch (System.Net.Sockets.SocketException sockEx)
+                {
+                    var retryFree = _port445Manager.FreePort445(ConfigStore.FixedSmbPort);
+                    if (!retryFree.Success)
+                    {
+                        throw new InvalidOperationException($"{sockEx.Message} ({retryFree.Message})", sockEx);
+                    }
+
+                    _server.Start(
+                        bindIp,
+                        SMBTransportType.DirectTCPTransport,
+                        settings.EnableSmb1,
+                        settings.EnableSmb2,
+                        settings.EnableSmb3,
+                        idleTimeout
+                    );
+                }
 
                 _isRunning = true;
                 _startedAtUtc = DateTimeOffset.UtcNow;

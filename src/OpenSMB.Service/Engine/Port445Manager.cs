@@ -11,6 +11,9 @@ namespace OpenSMB.Service.Engine;
 public sealed class Port445Manager
 {
     private const string LanmanServiceName = "LanmanServer";
+    private const string Srv1DriverName = "srv";
+    private const string Srv2DriverName = "srv2";
+    private const string SrvNetDriverName = "srvnet";
     private const string FirewallRuleName = "OpenSMB Server (TCP-In 445)";
     private const string FtpFirewallRuleName = "OpenSMB FTP Server (TCP-In)";
 
@@ -36,8 +39,8 @@ public sealed class Port445Manager
                     : TryGetProcessName(pid.Value);
 
                 if (pid.Value == 4 &&
-                    (string.Equals(state.LanmanServerStatus, "Stopped", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(state.LanmanServerStatus, "StopPending", StringComparison.OrdinalIgnoreCase)))
+                    IsStoppedOrMissing(state.LanmanServerStatus) &&
+                    IsStoppedOrMissing(GetServiceStatus(SrvNetDriverName)))
                 {
                     state.RequiresRebootToFreePort = true;
                 }
@@ -51,37 +54,37 @@ public sealed class Port445Manager
     {
         try
         {
-            // 1. Stop and disable LanmanServer (outbound LanmanWorkstation remains untouched)
-            using (var sc = new ServiceController(LanmanServiceName))
-            {
-                if (sc.Status != ServiceControllerStatus.Stopped &&
-                    sc.Status != ServiceControllerStatus.StopPending)
-                {
-                    sc.Stop();
-                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
-                }
-            }
+            // 1. Stop and disable LanmanServer + SMB kernel drivers (srv / srv2 / srvnet) so PID 4 releases Port 445 without reboot.
+            DisableAndStopService(LanmanServiceName, TimeSpan.FromSeconds(15));
+            DisableAndStopService(Srv1DriverName, TimeSpan.FromSeconds(8));
+            DisableAndStopService(Srv2DriverName, TimeSpan.FromSeconds(8));
+            DisableAndStopService(SrvNetDriverName, TimeSpan.FromSeconds(10));
 
-            RunProcess("sc.exe", $"config {LanmanServiceName} start= disabled");
-
-            // 2. Ensure Firewall allows inbound TCP on the configured port
+            // 2. Ensure Firewall allows inbound TCP on the configured port.
             EnsureFirewallRule(port);
 
-            // 3. Verify if Port 445 is still held by Windows kernel (srv2/srvnet)
-            var state = InspectPort445(port);
+            // 3. Poll briefly for Windows TCP stack to tear down PID 4 kernel listener; if srvnet stayed up, force stop dependents.
+            var state = WaitForPortRelease(port, maxWaitMs: 4000);
             if (state.IsPortBusy && state.OwningPid == 4)
             {
-                RunProcess("sc.exe", "stop srv2");
-                Thread.Sleep(1500);
-                state = InspectPort445(port);
+                if (!IsStoppedOrMissing(GetServiceStatus(SrvNetDriverName)))
+                {
+                    ForceStopServiceTree(SrvNetDriverName);
+                    DisableAndStopService(Srv2DriverName, TimeSpan.FromSeconds(6));
+                    DisableAndStopService(SrvNetDriverName, TimeSpan.FromSeconds(8));
+                }
+
+                state = WaitForPortRelease(port, maxWaitMs: 6000);
             }
 
             if (state.IsPortBusy && state.OwningPid == 4)
             {
-                state.RequiresRebootToFreePort = true;
+                state.RequiresRebootToFreePort = IsStoppedOrMissing(GetServiceStatus(SrvNetDriverName));
                 return (
                     false,
-                    "LanmanServer stopped, but Windows kernel (PID 4 / srvnet) still holds Port 445. Reboot once to release it completely.",
+                    state.RequiresRebootToFreePort
+                        ? "LanmanServer and srvnet stopped, but Windows kernel still holds Port 445. Reboot once to release it completely."
+                        : "Windows kernel driver (srvnet) could not be stopped automatically while another dependent service holds it. Close conflicting services or reboot once.",
                     state
                 );
             }
@@ -103,7 +106,11 @@ public sealed class Port445Manager
     {
         try
         {
-            RunProcess("sc.exe", $"config {LanmanServiceName} start= auto");
+            ConfigureServiceStart(SrvNetDriverName, "demand");
+            ConfigureServiceStart(Srv2DriverName, "demand");
+            ConfigureServiceStart(Srv1DriverName, "demand");
+            ConfigureServiceStart(LanmanServiceName, "auto");
+
             using (var sc = new ServiceController(LanmanServiceName))
             {
                 if (sc.Status == ServiceControllerStatus.Stopped)
@@ -118,6 +125,115 @@ public sealed class Port445Manager
         catch (Exception ex)
         {
             return (false, $"Failed to restore Windows Sharing: {ex.Message}", InspectPort445());
+        }
+    }
+
+    private Port445StateDto WaitForPortRelease(int port, int maxWaitMs)
+    {
+        var sw = Stopwatch.StartNew();
+        var state = InspectPort445(port);
+        while (state.IsPortBusy && state.OwningPid == 4 && sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            Thread.Sleep(350);
+            state = InspectPort445(port);
+        }
+        return state;
+    }
+
+    private static bool IsStoppedOrMissing(string status) =>
+        string.Equals(status, "Stopped", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "NotFound", StringComparison.OrdinalIgnoreCase);
+
+    private static void ConfigureServiceStart(string serviceName, string startMode)
+    {
+        if (string.Equals(GetServiceStatus(serviceName), "NotFound", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        RunProcess("sc.exe", $"config {serviceName} start= {startMode}");
+    }
+
+    private static void DisableAndStopService(string serviceName, TimeSpan timeout)
+    {
+        var status = GetServiceStatus(serviceName);
+        if (string.Equals(status, "NotFound", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ConfigureServiceStart(serviceName, "disabled");
+
+        try
+        {
+            using var sc = new ServiceController(serviceName);
+            if (sc.Status == ServiceControllerStatus.Stopped)
+            {
+                return;
+            }
+
+            if (sc.Status != ServiceControllerStatus.StopPending)
+            {
+                try
+                {
+                    sc.Stop();
+                }
+                catch
+                {
+                    RunProcess("sc.exe", $"stop {serviceName}");
+                }
+            }
+
+            try
+            {
+                sc.WaitForStatus(ServiceControllerStatus.Stopped, timeout);
+            }
+            catch
+            {
+                // Fallback if kernel driver takes slightly different stop notification path
+                RunProcess("sc.exe", $"stop {serviceName}");
+                WaitForStoppedPolling(serviceName, 3000);
+            }
+        }
+        catch
+        {
+            RunProcess("sc.exe", $"stop {serviceName}");
+            WaitForStoppedPolling(serviceName, 3000);
+        }
+    }
+
+    private static void ForceStopServiceTree(string serviceName)
+    {
+        try
+        {
+            using var sc = new ServiceController(serviceName);
+            foreach (var dep in sc.DependentServices)
+            {
+                try
+                {
+                    if (dep.Status != ServiceControllerStatus.Stopped)
+                    {
+                        DisableAndStopService(dep.ServiceName, TimeSpan.FromSeconds(6));
+                    }
+                }
+                catch { }
+                finally { dep.Dispose(); }
+            }
+        }
+        catch { }
+
+        RunProcess("net.exe", $"stop {serviceName} /y");
+    }
+
+    private static void WaitForStoppedPolling(string serviceName, int maxWaitMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            if (IsStoppedOrMissing(GetServiceStatus(serviceName)))
+            {
+                return;
+            }
+            Thread.Sleep(250);
         }
     }
 
