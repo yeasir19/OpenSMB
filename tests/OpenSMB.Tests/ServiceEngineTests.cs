@@ -647,12 +647,13 @@ public sealed class ServiceEngineTests : IDisposable
             maxShareQuotaBytesProvider: () => 0,
             recycleBinEnabledProvider: () => true);
 
-        // 1. Extended Attributes & PersistentACLs are masked from FileFsAttributeInformation while keeping NamedStreams
+        // 1. Extended Attributes, PersistentACLs, and NamedStreams are masked from FileFsAttributeInformation
+        // so macOS Finder uses regular AppleDouble (._*) files instead of failing on NTFS streams
         Assert.Equal(NTStatus.STATUS_SUCCESS, store.GetFileSystemInformation(out var fsInfo, FileSystemInformationClass.FileFsAttributeInformation));
         var attrInfo = Assert.IsType<FileFsAttributeInformation>(fsInfo);
         Assert.False(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.SupportsExtendedAttributes));
         Assert.False(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.PersistentACLs));
-        Assert.True(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.NamedStreams));
+        Assert.False(attrInfo.FileSystemAttributes.HasFlag(FileSystemAttributes.NamedStreams));
 
         var sec = new SecurityContext("alice", "192.168.1.20", null!, null!, null!);
 
@@ -673,6 +674,61 @@ public sealed class ServiceEngineTests : IDisposable
         Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetFileInformation(hFile, new FileFullEAInformation()));
         Assert.Equal(NTStatus.STATUS_SUCCESS, store.SetSecurityInformation(hFile, SecurityInformation.DACL_SECURITY_INFORMATION, new SecurityDescriptor()));
         Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hFile));
+
+        // 3. Empty 0-byte :AFP_AfpInfo ADS must report STATUS_OBJECT_NAME_NOT_FOUND on read-open (avoiding READ EOF -> compound Close failure)
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hEmptyAfp,
+            out _,
+            "photo.jpg:AFP_AfpInfo",
+            AccessMask.GENERIC_WRITE,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OPEN_IF,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hEmptyAfp));
+
+        Assert.Equal(NTStatus.STATUS_OBJECT_NAME_NOT_FOUND, store.CreateFile(
+            out _,
+            out _,
+            "photo.jpg:AFP_AfpInfo",
+            AccessMask.GENERIC_READ,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+
+        // 3b. Extra-colon macOS xattr stream names (e.g. :com.apple.metadata:kMDItemWhereFroms:$DATA) normalize cleanly without STATUS_OBJECT_NAME_INVALID
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hColonXattr,
+            out _,
+            "photo.jpg:com.apple.metadata:kMDItemWhereFroms:$DATA",
+            AccessMask.GENERIC_WRITE,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OPEN_IF,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.WriteFile(out _, hColonXattr, 0, new byte[] { 1, 2, 3 }));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hColonXattr));
+
+        // 3c. FileStreamInformation hides 0-byte :AFP_AfpInfo entries and restores colon display in normalized xattr streams
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CreateFile(
+            out var hReadBase,
+            out _,
+            "photo.jpg",
+            AccessMask.GENERIC_READ,
+            FileAttributes.Normal,
+            ShareAccess.Read | ShareAccess.Write,
+            CreateDisposition.FILE_OPEN,
+            CreateOptions.FILE_NON_DIRECTORY_FILE,
+            sec));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.GetFileInformation(out var streamsInfoObj, hReadBase, FileInformationClass.FileStreamInformation));
+        var streamsInfo = Assert.IsType<FileStreamInformation>(streamsInfoObj);
+        Assert.DoesNotContain(streamsInfo.Entries, e => e.StreamName.Contains("AFP_AfpInfo", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(streamsInfo.Entries, e => e.StreamName.Contains("com.apple.metadata:kMDItemWhereFroms", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(NTStatus.STATUS_SUCCESS, store.CloseFile(hReadBase));
 
         // 3. macOS metadata sidecars (._photo.jpg, .DS_Store) bypass _Trash so Finder temp/metadata deletes cleanly immediately
         foreach (var metaName in new[] { "._photo.jpg", ".DS_Store" })

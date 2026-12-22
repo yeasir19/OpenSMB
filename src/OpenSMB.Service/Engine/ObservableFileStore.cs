@@ -268,16 +268,34 @@ public sealed class ObservableFileStore : INTFileStore
             ? (createOptions & ~CreateOptions.FILE_DELETE_ON_CLOSE)
             : createOptions;
 
+        var effectivePath = NormalizeNtfsStreamPath(path, out bool isMacStream);
+
         var status = _inner.CreateFile(
             out handle,
             out fileStatus,
-            path,
+            effectivePath,
             desiredAccess,
             fileAttributes,
             shareAccess,
             createDisposition,
             effectiveOptions,
             securityContext);
+
+        // macOS Finder crashes with Error -36 (and triggers SMBLibrary's compound READ(EOF)->CLOSE failure)
+        // when opening an existing empty 0-byte :AFP_AfpInfo / Apple metadata stream for read.
+        // Treat empty leftover macOS ADS streams as absent so Finder continues cleanly.
+        if (status == NTStatus.STATUS_SUCCESS &&
+            handle is not null &&
+            isMacStream &&
+            !requestsWrite &&
+            createDisposition == CreateDisposition.FILE_OPEN &&
+            IsEmptyStreamHandle(handle))
+        {
+            _inner.CloseFile(handle);
+            handle = null!;
+            fileStatus = FileStatus.FILE_DOES_NOT_EXIST;
+            return NTStatus.STATUS_OBJECT_NAME_NOT_FOUND;
+        }
 
         if (status == NTStatus.STATUS_SUCCESS && handle is not null)
         {
@@ -481,6 +499,20 @@ public sealed class ObservableFileStore : INTFileStore
             return StatusNoEasOnFile;
         }
 
+        if (status == NTStatus.STATUS_SUCCESS &&
+            informationClass == FileInformationClass.FileStreamInformation &&
+            result is FileStreamInformation streamInfo)
+        {
+            streamInfo.Entries.RemoveAll(e => e.StreamSize == 0 && IsMacStreamEntryName(e.StreamName));
+            foreach (var entry in streamInfo.Entries)
+            {
+                if (!string.IsNullOrEmpty(entry.StreamName) && entry.StreamName.Contains('\uF022'))
+                {
+                    entry.StreamName = entry.StreamName.Replace('\uF022', ':');
+                }
+            }
+        }
+
         return status;
     }
 
@@ -491,9 +523,14 @@ public sealed class ObservableFileStore : INTFileStore
             informationClass == FileSystemInformationClass.FileFsAttributeInformation &&
             result is FileFsAttributeInformation attrInfo)
         {
-            // NTDirectoryFileSystem cannot query/set Extended Attributes or NTFS Security Descriptors.
-            // Mask those advertisement flags so macOS Finder uses normal SMB/AppleDouble file operations cleanly.
-            attrInfo.FileSystemAttributes &= ~(FileSystemAttributes.SupportsExtendedAttributes | FileSystemAttributes.PersistentACLs);
+            // NTDirectoryFileSystem cannot query/set Extended Attributes or Security Descriptors, and
+            // advertising NamedStreams causes macOS Finder to use NTFS ADS (:AFP_AfpInfo / :com.apple.metadata:*)
+            // which trigger 0-byte READ EOF compound Close failures and invalid-colon errors (-36).
+            // Masking NamedStreams switches macOS cleanly to regular AppleDouble (._*) files.
+            attrInfo.FileSystemAttributes &= ~(
+                FileSystemAttributes.SupportsExtendedAttributes |
+                FileSystemAttributes.PersistentACLs |
+                FileSystemAttributes.NamedStreams);
         }
 
         return status;
@@ -510,6 +547,89 @@ public sealed class ObservableFileStore : INTFileStore
         }
 
         return status;
+    }
+
+    private bool IsEmptyStreamHandle(object handle)
+    {
+        try
+        {
+            if (_inner.GetFileInformation(out var info, handle, FileInformationClass.FileNetworkOpenInformation) == NTStatus.STATUS_SUCCESS &&
+                info is FileNetworkOpenInformation netInfo)
+            {
+                return netInfo.EndOfFile == 0;
+            }
+            if (_inner.GetFileInformation(out var stdInfoObj, handle, FileInformationClass.FileStandardInformation) == NTStatus.STATUS_SUCCESS &&
+                stdInfoObj is FileStandardInformation stdInfo)
+            {
+                return stdInfo.EndOfFile == 0;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    private static string NormalizeNtfsStreamPath(string? path, out bool isMacMetadataStream)
+    {
+        isMacMetadataStream = false;
+        if (string.IsNullOrEmpty(path))
+        {
+            return path ?? string.Empty;
+        }
+
+        int lastSlash = path.LastIndexOfAny(new[] { '\\', '/' });
+        int colonIdx = path.IndexOf(':', lastSlash + 1);
+        if (colonIdx < 0)
+        {
+            return path;
+        }
+
+        string basePart = path[..colonIdx];
+        string streamPart = path[(colonIdx + 1)..];
+        string typeSuffix = string.Empty;
+
+        foreach (var knownSuffix in new[] { ":$DATA", ":$INDEX_ALLOCATION", ":$EA" })
+        {
+            if (streamPart.EndsWith(knownSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                typeSuffix = streamPart[^knownSuffix.Length..];
+                streamPart = streamPart[..^knownSuffix.Length];
+                break;
+            }
+        }
+
+        isMacMetadataStream = IsMacStreamName(streamPart);
+        if (!streamPart.Contains(':'))
+        {
+            return path;
+        }
+
+        return $"{basePart}:{streamPart.Replace(':', '\uF022')}{typeSuffix}";
+    }
+
+    private static bool IsMacStreamName(string? streamBody)
+    {
+        if (string.IsNullOrWhiteSpace(streamBody))
+        {
+            return false;
+        }
+
+        return streamBody.Equals("AFP_AfpInfo", StringComparison.OrdinalIgnoreCase) ||
+               streamBody.Equals("AFP_Resource", StringComparison.OrdinalIgnoreCase) ||
+               streamBody.StartsWith("com.apple.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsMacStreamEntryName(string? entryStreamName)
+    {
+        if (string.IsNullOrWhiteSpace(entryStreamName))
+        {
+            return false;
+        }
+
+        var trimmed = entryStreamName.TrimStart(':');
+        int endColon = trimmed.IndexOf(':');
+        var body = endColon >= 0 ? trimmed[..endColon] : trimmed;
+        return IsMacStreamName(body);
     }
 
     private static bool IsMacMetadataOrTempPath(string? path)

@@ -2,6 +2,14 @@
 
 All notable changes to **OpenSMB** are documented in this file.
 
+## [v1.6.3] - 2026-12-22
+
+### Fixed
+- **macOS Finder `Error code -36` Deep ADS & Compound Read/Close Fix (`ObservableFileStore`):**
+  - Masked `FileSystemAttributes.NamedStreams` in `FileFsAttributeInformation` (alongside `SupportsExtendedAttributes` and `PersistentACLs`) so macOS Finder uses clean AppleDouble (`._*`) sidecar files instead of NTFS Alternate Data Streams (`:AFP_AfpInfo`, `:com.apple.metadata:*`).
+  - Fixed crashes triggered by existing 0-byte `:AFP_AfpInfo` streams (`Read` returning `STATUS_END_OF_FILE` followed by `SMBLibrary` compound `Close` failure) by treating empty macOS metadata ADS read-opens as `STATUS_OBJECT_NAME_NOT_FOUND` and omitting 0-byte macOS streams from `FileStreamInformation`.
+  - Normalized extra colons in macOS ADS stream names (e.g., `:com.apple.metadata:kMDItemWhereFroms:$DATA` -> `\uF022` SFM mapping) so NTFS `NtCreateFile` never fails with `STATUS_OBJECT_NAME_INVALID`.
+
 ## [v1.6.2] - 2026-12-21
 
 ### Fixed
